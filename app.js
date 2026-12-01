@@ -1168,27 +1168,82 @@ function renderDealItems() {
     calculateTotal();
 }
 
+function autoResizeDealNotes(textarea) {
+    if (!textarea) return;
+    textarea.style.height = '42px';
+    if (textarea.scrollHeight > 44) {
+        textarea.style.height = `${textarea.scrollHeight}px`;
+    }
+}
+
 function createItemRow(item, index, hasAnyColor = true) {
-    const tr = document.createElement('tr');
-    tr.className = 'item-row';
-    tr.id = item.id;
-    
+    const fragment = document.createDocumentFragment();
+    const colCount = hasAnyColor ? 8 : 7;
+
     // Find the full product object once for checks
     const product = products.find(p => p.product_id === item.product_id);
     const isWheel = product && (product.category === 'גלגלים' || product.product_name.includes('גלגל'));
-    
-    // Categorized Product selection
-    const productCell = document.createElement('td');
-    const selectorContainer = document.createElement('div');
-    selectorContainer.className = 'product-selector-container';
-    
-    // 1. Category Pills (Rubrics)
+    const isBrushRow = product && (
+        (product.category && product.category.includes('מברשות')) ||
+        (product.product_name && product.product_name.includes('מברשת'))
+    );
+    const canHaveFin = isBrushRow && !product.product_name.includes('אינסרט') && !product.product_name.includes('הדבקה');
+    const isMeshRow = isMeshProduct(product);
+    const isRollableMesh = isMeshRow && !product.product_name.includes('גלילה');
+
+    // ============================================
+    // Top Strip Row: Category Pills + Row Options
+    // ============================================
+    const stripTr = document.createElement('tr');
+    stripTr.className = 'item-strip-row';
+
+    const stripTd = document.createElement('td');
+    stripTd.colSpan = colCount;
+
+    const stripBar = document.createElement('div');
+    stripBar.className = 'item-strip-bar';
+
+    const stripCategories = document.createElement('div');
+    stripCategories.className = 'item-strip-categories';
+
+    const itemIndexBadge = document.createElement('span');
+    itemIndexBadge.className = 'item-index-badge';
+    itemIndexBadge.textContent = `פריט ${index + 1}:`;
+    stripCategories.appendChild(itemIndexBadge);
+
     const pillsContainer = document.createElement('div');
     pillsContainer.className = 'category-pills';
-    
+
     const currentProduct = products.find(p => p.product_id === item.product_id);
     let activeCategory = currentProduct ? (currentProduct.category || 'אחר') : '';
-    
+
+    // Product Dropdown (declared early so category pills can update it)
+    const productSelect = document.createElement('select');
+    productSelect.className = 'form-select';
+
+    function updateProductList() {
+        productSelect.innerHTML = '<option value="">-- בחר מוצר --</option>';
+
+        const filteredProducts = products.filter(p => {
+            const cat = p.category || 'אחר';
+            return !activeCategory || cat === activeCategory;
+        });
+
+        filteredProducts.forEach(p => {
+            const option = document.createElement('option');
+            option.value = p.product_id;
+            option.textContent = p.product_name;
+            option.dataset.price = p.price || 0;
+            option.dataset.requiresColor = p.requires_color;
+            option.dataset.requiresSize = p.requires_size;
+
+            if (p.product_id === item.product_id) {
+                option.selected = true;
+            }
+            productSelect.appendChild(option);
+        });
+    }
+
     globalCategories.forEach(cat => {
         const pill = document.createElement('div');
         pill.className = `category-pill ${activeCategory === cat ? 'active' : ''}`;
@@ -1203,76 +1258,19 @@ function createItemRow(item, index, hasAnyColor = true) {
         };
         pillsContainer.appendChild(pill);
     });
-    
-    selectorContainer.appendChild(pillsContainer);
-    
-    // 2. Product Dropdown (Filtered)
-    const productSelect = document.createElement('select');
-    productSelect.className = 'form-select';
-    
-    function updateProductList() {
-        productSelect.innerHTML = '<option value="">-- בחר מוצר --</option>';
-        
-        const filteredProducts = products.filter(p => {
-            const cat = p.category || 'אחר';
-            return !activeCategory || cat === activeCategory;
-        });
-        
-        filteredProducts.forEach(p => {
-            const option = document.createElement('option');
-            option.value = p.product_id;
-            option.textContent = p.product_name;
-            option.dataset.price = p.price || 0;
-            option.dataset.requiresColor = p.requires_color;
-            option.dataset.requiresSize = p.requires_size;
-            
-            if (p.product_id === item.product_id) {
-                option.selected = true;
-            }
-            productSelect.appendChild(option);
-        });
-    }
-    
-    // Initialize list
-    updateProductList();
-    
-    productSelect.addEventListener('change', (e) => {
-        const selectedOption = e.target.options[e.target.selectedIndex];
-        item.product_id = e.target.value;
-        if (selectedOption && e.target.value) {
-            const prod = products.find(p => p.product_id === e.target.value);
-            const isWheel = prod && (prod.category === 'גלגלים' || prod.product_name.includes('גלגל'));
-            item.unit_price = parseFloat(selectedOption.dataset.price) || 0;
-            item.requires_color = (selectedOption.dataset.requiresColor === 'true') && !isWheel;
-            item.requires_size = selectedOption.dataset.requiresSize === 'true';
-        } else {
-            item.unit_price = 0;
-            item.requires_color = false;
-            item.requires_size = false;
-        }
-        item.is_fin_brush = false;
-        renderDealItems();
-    });
-    
-    selectorContainer.appendChild(productSelect);
-    productCell.appendChild(selectorContainer);
-    
-    // Brush Fin Option
-    const isBrushRow = product && (
-        (product.category && product.category.includes('מברשות')) || 
-        (product.product_name && product.product_name.includes('מברשת'))
-    );
-    
-    const canHaveFin = isBrushRow && !product.product_name.includes('אינסרט') && !product.product_name.includes('הדבקה');
-    
+
+    stripCategories.appendChild(pillsContainer);
+    stripBar.appendChild(stripCategories);
+
+    // Optional row-level controls placed cleanly in top strip so inputs stay aligned
+    const stripMeta = document.createElement('div');
+    stripMeta.className = 'item-strip-meta';
+
     if (canHaveFin) {
-        const finDiv = document.createElement('div');
-        finDiv.style.marginTop = '0.5rem';
-        finDiv.style.display = 'flex';
-        finDiv.style.alignItems = 'center';
-        finDiv.style.gap = '0.5rem';
-        finDiv.style.fontSize = '0.85rem';
-        
+        const finLabel = document.createElement('label');
+        finLabel.className = 'item-strip-option';
+        finLabel.htmlFor = `fin-brush-${item.id}`;
+
         const finCheckbox = document.createElement('input');
         finCheckbox.type = 'checkbox';
         finCheckbox.id = `fin-brush-${item.id}`;
@@ -1280,89 +1278,20 @@ function createItemRow(item, index, hasAnyColor = true) {
         finCheckbox.addEventListener('change', (e) => {
             item.is_fin_brush = e.target.checked;
         });
-        
-        const finLabel = document.createElement('label');
-        finLabel.htmlFor = `fin-brush-${item.id}`;
-        finLabel.textContent = 'מברשת סנפיר';
-        finLabel.style.cursor = 'pointer';
-        
-        finDiv.appendChild(finCheckbox);
-        finDiv.appendChild(finLabel);
-        productCell.appendChild(finDiv);
+
+        const finText = document.createElement('span');
+        finText.textContent = 'מברשת סנפיר';
+
+        finLabel.appendChild(finCheckbox);
+        finLabel.appendChild(finText);
+        stripMeta.appendChild(finLabel);
     }
 
-    // Mesh Roll Option
-    const isMeshRow = isMeshProduct(product);
-    const isRollableMesh = isMeshRow && !product.product_name.includes('גלילה');
-    
-    // Quantity Stepper
-    const quantityCell = document.createElement('td');
-    const qtyStepper = document.createElement('div');
-    qtyStepper.className = 'stepper-container';
-    
-    const qtyMinus = document.createElement('button');
-    qtyMinus.className = 'stepper-btn';
-    qtyMinus.textContent = '-';
-    qtyMinus.type = 'button';
-    
-    const quantityInput = document.createElement('input');
-    quantityInput.type = 'text';
-    quantityInput.inputMode = 'decimal';
-    quantityInput.className = 'stepper-input';
-    quantityInput.value = item.quantity;
-    quantityInput.min = '0';
-    quantityInput.step = '1';
-    quantityInput.dir = 'ltr';
-    quantityInput.style.width = '50px';
-    
-    const qtyPlus = document.createElement('button');
-    qtyPlus.className = 'stepper-btn';
-    qtyPlus.textContent = '+';
-    qtyPlus.type = 'button';
-    
-    qtyMinus.addEventListener('click', () => {
-        const val = Math.max(0, (parseFloat(quantityInput.value) || 0) - 1);
-        quantityInput.value = val;
-        quantityInput.dispatchEvent(new Event('input'));
-    });
-    
-    qtyPlus.addEventListener('click', () => {
-        const val = (parseFloat(quantityInput.value) || 0) + 1;
-        quantityInput.value = val;
-        quantityInput.dispatchEvent(new Event('input'));
-    });
-
-    quantityInput.addEventListener('input', (e) => {
-        item.quantity = parseFloat(e.target.value) || 0;
-        
-        // Update size display if it's a mesh roll
-        if (isMeshRow && item.is_roll) {
-            const sizeDisplay = quantityInput.closest('tr').cells[4]; // Size cell is index 4
-            if (sizeDisplay) {
-                sizeDisplay.textContent = `${(30 * item.quantity).toFixed(2)} מ' (גליל)`;
-                sizeDisplay.style.fontWeight = '600';
-                sizeDisplay.style.color = 'var(--primary-color)';
-            }
-        }
-        
-        updateRowTotal();
-        calculateTotal();
-    });
-    
-    qtyStepper.appendChild(qtyMinus);
-    qtyStepper.appendChild(quantityInput);
-    qtyStepper.appendChild(qtyPlus);
-    quantityCell.appendChild(qtyStepper);
-
-    // Mesh Roll Option (under quantity)
     if (isRollableMesh) {
-        const rollDiv = document.createElement('div');
-        rollDiv.style.marginTop = '0.5rem';
-        rollDiv.style.display = 'flex';
-        rollDiv.style.alignItems = 'center';
-        rollDiv.style.gap = '0.5rem';
-        rollDiv.style.fontSize = '0.85rem';
-        
+        const rollLabel = document.createElement('label');
+        rollLabel.className = 'item-strip-option item-strip-option-primary';
+        rollLabel.htmlFor = `roll-mesh-${item.id}`;
+
         const rollCheckbox = document.createElement('input');
         rollCheckbox.type = 'checkbox';
         rollCheckbox.id = `roll-mesh-${item.id}`;
@@ -1376,43 +1305,144 @@ function createItemRow(item, index, hasAnyColor = true) {
             }
             renderDealItems();
         });
-        
-        const rollLabel = document.createElement('label');
-        rollLabel.htmlFor = `roll-mesh-${item.id}`;
-        rollLabel.textContent = 'גליל (30 מטר)';
-        rollLabel.style.fontWeight = '600';
-        rollLabel.style.color = 'var(--primary-color)';
-        rollLabel.style.cursor = 'pointer';
-        
-        rollDiv.appendChild(rollCheckbox);
-        rollDiv.appendChild(rollLabel);
-        quantityCell.appendChild(rollDiv);
+
+        const rollText = document.createElement('span');
+        rollText.textContent = 'גליל (30 מטר)';
+
+        rollLabel.appendChild(rollCheckbox);
+        rollLabel.appendChild(rollText);
+        stripMeta.appendChild(rollLabel);
     }
 
+    if (isBrushRow) {
+        const perMeterNote = document.createElement('span');
+        perMeterNote.className = 'item-strip-badge';
+        perMeterNote.textContent = 'מחיר לקרטון';
+        stripMeta.appendChild(perMeterNote);
+    }
+
+    if (stripMeta.childNodes.length > 0) {
+        stripBar.appendChild(stripMeta);
+    }
+
+    stripTd.appendChild(stripBar);
+    stripTr.appendChild(stripTd);
+
+    // ============================================
+    // Main Input Row: Uniform Height & Alignment
+    // ============================================
+    const tr = document.createElement('tr');
+    tr.className = 'item-row';
+    tr.id = item.id;
+
+    // Product Cell
+    const productCell = document.createElement('td');
+    updateProductList();
+
+    productSelect.addEventListener('change', (e) => {
+        const selectedOption = e.target.options[e.target.selectedIndex];
+        item.product_id = e.target.value;
+        if (selectedOption && e.target.value) {
+            const prod = products.find(p => p.product_id === e.target.value);
+            const isWheelProd = prod && (prod.category === 'גלגלים' || prod.product_name.includes('גלגל'));
+            item.unit_price = parseFloat(selectedOption.dataset.price) || 0;
+            item.requires_color = (selectedOption.dataset.requiresColor === 'true') && !isWheelProd;
+            item.requires_size = selectedOption.dataset.requiresSize === 'true';
+        } else {
+            item.unit_price = 0;
+            item.requires_color = false;
+            item.requires_size = false;
+        }
+        item.is_fin_brush = false;
+        renderDealItems();
+    });
+
+    productCell.appendChild(productSelect);
+
+    // Quantity Stepper
+    const quantityCell = document.createElement('td');
+    const qtyStepper = document.createElement('div');
+    qtyStepper.className = 'stepper-container';
+
+    const qtyMinus = document.createElement('button');
+    qtyMinus.className = 'stepper-btn';
+    qtyMinus.textContent = '-';
+    qtyMinus.type = 'button';
+
+    const quantityInput = document.createElement('input');
+    quantityInput.type = 'text';
+    quantityInput.inputMode = 'decimal';
+    quantityInput.className = 'stepper-input qty-stepper-input';
+    quantityInput.value = item.quantity;
+    quantityInput.min = '0';
+    quantityInput.step = '1';
+    quantityInput.dir = 'ltr';
+
+    const qtyPlus = document.createElement('button');
+    qtyPlus.className = 'stepper-btn';
+    qtyPlus.textContent = '+';
+    qtyPlus.type = 'button';
+
+    qtyMinus.addEventListener('click', () => {
+        const val = Math.max(0, (parseFloat(quantityInput.value) || 0) - 1);
+        quantityInput.value = val;
+        quantityInput.dispatchEvent(new Event('input'));
+    });
+
+    qtyPlus.addEventListener('click', () => {
+        const val = (parseFloat(quantityInput.value) || 0) + 1;
+        quantityInput.value = val;
+        quantityInput.dispatchEvent(new Event('input'));
+    });
+
+    quantityInput.addEventListener('input', (e) => {
+        item.quantity = parseFloat(e.target.value) || 0;
+
+        // Update size display if it's a mesh roll
+        if (isMeshRow && item.is_roll) {
+            const rollSpan = tr.querySelector('.mesh-roll-length-text');
+            if (rollSpan) {
+                rollSpan.textContent = `אורך: ${(30 * item.quantity).toFixed(1)}מ' (גליל)`;
+            } else {
+                const sizeDisplay = quantityInput.closest('tr').cells[4];
+                if (sizeDisplay) {
+                    sizeDisplay.textContent = `${(30 * item.quantity).toFixed(2)} מ' (גליל)`;
+                    sizeDisplay.style.fontWeight = '600';
+                    sizeDisplay.style.color = 'var(--primary-color)';
+                }
+            }
+        }
+
+        updateRowTotal();
+        calculateTotal();
+    });
+
+    qtyStepper.appendChild(qtyMinus);
+    qtyStepper.appendChild(quantityInput);
+    qtyStepper.appendChild(qtyPlus);
+    quantityCell.appendChild(qtyStepper);
+
     // Brushes are always sold/tracked strictly by the carton, no checkbox needed
-    
+
     // Unit Price Stepper
-    const isBrushProduct = product && (
-        (product.category && product.category.includes('מברשות')) || 
-        (product.product_name && product.product_name.includes('מברשת'))
-    );
+    const isBrushProduct = isBrushRow;
     const priceStep = isBrushProduct ? 0.01 : 1;
 
     const priceCell = document.createElement('td');
     const priceStepper = document.createElement('div');
     priceStepper.className = 'stepper-container';
-    
+
     const priceMinus = document.createElement('button');
     priceMinus.className = 'stepper-btn';
     priceMinus.textContent = '-';
     priceMinus.type = 'button';
-    
+
     const priceInput = document.createElement('input');
     priceInput.type = 'text';
     priceInput.inputMode = 'decimal';
-    priceInput.className = 'stepper-input';
+    priceInput.className = 'stepper-input price-stepper-input';
     priceInput.value = item.unit_price;
-    
+
     // Auto-Verify Price for Pull Handles (Fail-Safe)
     if (product && (product.product_name || '').includes('ידית משיכה')) {
         const autoPrice = getPullHandlePrice(product, item.size, item.color);
@@ -1421,23 +1451,22 @@ function createItemRow(item, index, hasAnyColor = true) {
             priceInput.value = autoPrice;
         }
     }
-    
+
     priceInput.min = '0';
     priceInput.step = '0.01';
     priceInput.dir = 'ltr';
-    priceInput.style.width = '70px';
-    
+
     const pricePlus = document.createElement('button');
     pricePlus.className = 'stepper-btn';
     pricePlus.textContent = '+';
     pricePlus.type = 'button';
-    
+
     priceMinus.addEventListener('click', () => {
         const val = Math.max(0, (parseFloat(priceInput.value) || 0) - priceStep);
         priceInput.value = isBrushProduct ? val.toFixed(2) : Math.round(val);
         priceInput.dispatchEvent(new Event('input'));
     });
-    
+
     pricePlus.addEventListener('click', () => {
         const val = (parseFloat(priceInput.value) || 0) + priceStep;
         priceInput.value = isBrushProduct ? val.toFixed(2) : Math.round(val);
@@ -1449,124 +1478,104 @@ function createItemRow(item, index, hasAnyColor = true) {
         updateRowTotal();
         calculateTotal();
     });
-    
+
     const shekelIcon = document.createElement('span');
+    shekelIcon.className = 'stepper-currency';
     shekelIcon.textContent = '₪';
-    shekelIcon.style.fontWeight = '700';
-    shekelIcon.style.marginRight = '5px';
-    shekelIcon.style.fontSize = '1.1rem';
 
     priceStepper.appendChild(priceMinus);
     priceStepper.appendChild(shekelIcon);
     priceStepper.appendChild(priceInput);
     priceStepper.appendChild(pricePlus);
     priceCell.appendChild(priceStepper);
-    
-    if (isBrushProduct) {
-        const perMeterNote = document.createElement('div');
-        perMeterNote.textContent = '(מחיר לקרטון)';
-        perMeterNote.style.fontSize = '0.75rem';
-        perMeterNote.style.color = 'var(--text-tertiary)';
-        perMeterNote.style.marginTop = '4px';
-        priceCell.appendChild(perMeterNote);
-    }
-    
+
     // Color
     const isElectricLock = product && product.product_name && product.product_name.includes('מנעול חשמלי');
     const colorCell = document.createElement('td');
     if (item.requires_color && !isWheel && !isElectricLock) {
-        const isBrush = product && (
-            (product.category && product.category.includes('מברשות')) || 
-            (product.product_name && product.product_name.includes('מברשת'))
-        );
+        const isBrush = isBrushRow;
         const isPullHandle = product && product.product_name.includes('ידית משיכה');
-        const isMesh = isMeshProduct(product);
+        const isMesh = isMeshRow;
 
         if (isBrush || isPullHandle || isMesh) {
-             const colorSelect = document.createElement('select');
-             colorSelect.className = 'form-select';
-             colorSelect.style.width = '100px';
-             
-             let colors = [];
-             if (isBrush) colors = ['שחור', 'לבן'];
-             else if (isPullHandle) colors = ['נירוסטה', 'שחור'];
-             else if (isMesh) colors = ['שחור', 'אפור'];
-             
-             colorSelect.innerHTML = '<option value="">צבע</option>';
-             colors.forEach(color => {
-                 const option = document.createElement('option');
-                 option.value = color;
-                 option.textContent = color;
-                 if (item.color === color) option.selected = true;
-                 colorSelect.appendChild(option);
-             });
+            const colorSelect = document.createElement('select');
+            colorSelect.className = 'form-select';
 
-             colorSelect.addEventListener('change', (e) => {
-                 item.color = e.target.value;
-             });
-             colorCell.appendChild(colorSelect);
+            let colors = [];
+            if (isBrush) colors = ['שחור', 'לבן'];
+            else if (isPullHandle) colors = ['נירוסטה', 'שחור'];
+            else if (isMesh) colors = ['שחור', 'אפור'];
+
+            colorSelect.innerHTML = '<option value="">צבע</option>';
+            colors.forEach(color => {
+                const option = document.createElement('option');
+                option.value = color;
+                option.textContent = color;
+                if (item.color === color) option.selected = true;
+                colorSelect.appendChild(option);
+            });
+
+            colorSelect.addEventListener('change', (e) => {
+                item.color = e.target.value;
+            });
+            colorCell.appendChild(colorSelect);
         } else {
             const colorInput = document.createElement('input');
             colorInput.type = 'text';
             colorInput.className = 'form-input';
             colorInput.value = item.color || '';
             colorInput.placeholder = 'צבע';
-            colorInput.style.width = '100px';
             colorInput.addEventListener('input', (e) => {
                 item.color = e.target.value;
             });
             colorCell.appendChild(colorInput);
         }
     } else {
-        colorCell.textContent = '-';
-        colorCell.style.textAlign = 'center';
-        colorCell.style.color = 'var(--text-tertiary)';
+        const dash = document.createElement('div');
+        dash.className = 'item-empty-dash';
+        dash.textContent = '-';
+        colorCell.appendChild(dash);
     }
-    
+
     // Size
     const sizeCell = document.createElement('td');
     if (item.requires_size) {
-        const isBrush = product && (
-            (product.category && product.category.includes('מברשות')) || 
-            (product.product_name && product.product_name.includes('מברשת'))
-        );
-        const isMesh = isMeshProduct(product);
+        const isBrush = isBrushRow;
+        const isMesh = isMeshRow;
         const isPullHandle = product && product.product_name.includes('ידית משיכה');
 
         if (isBrush) {
-             const sizeSelect = document.createElement('select');
-             sizeSelect.className = 'form-select';
-             sizeSelect.style.width = '100px';
-             
-             let sizes = ['רגיל', '12', '15', '20'];
-             if (product && product.product_name && product.product_name.includes('הדבקה')) {
-                 sizes = ['5 מטר', '200 מטר'];
-             }
-             
-             if (!item.size) {
-                 const defaultOption = document.createElement('option');
-                 defaultOption.value = '';
-                 defaultOption.textContent = 'בחר';
-                 sizeSelect.appendChild(defaultOption);
-             }
+            const sizeSelect = document.createElement('select');
+            sizeSelect.className = 'form-select';
 
-             sizes.forEach(size => {
-                 const option = document.createElement('option');
-                 option.value = size;
-                 option.textContent = size;
-                 if (item.size === size) option.selected = true;
-                 sizeSelect.appendChild(option);
-             });
+            let sizes = ['רגיל', '12', '15', '20'];
+            if (product && product.product_name && product.product_name.includes('הדבקה')) {
+                sizes = ['5 מטר', '200 מטר'];
+            }
 
-             sizeSelect.addEventListener('change', (e) => {
-                 item.size = e.target.value;
-                 renderDealItems();
-             });
-             sizeCell.appendChild(sizeSelect);
+            if (!item.size) {
+                const defaultOption = document.createElement('option');
+                defaultOption.value = '';
+                defaultOption.textContent = 'בחר';
+                sizeSelect.appendChild(defaultOption);
+            }
+
+            sizes.forEach(size => {
+                const option = document.createElement('option');
+                option.value = size;
+                option.textContent = size;
+                if (item.size === size) option.selected = true;
+                sizeSelect.appendChild(option);
+            });
+
+            sizeSelect.addEventListener('change', (e) => {
+                item.size = e.target.value;
+                renderDealItems();
+            });
+            sizeCell.appendChild(sizeSelect);
         } else if (isPullHandle) {
             const sizeSelect = document.createElement('select');
             sizeSelect.className = 'form-select';
-            sizeSelect.style.width = '100px';
             const sizes = ['35/50', '50/70', '70/100', '90/120'];
             sizeSelect.innerHTML = '<option value="">בחר</option>';
             sizes.forEach(s => {
@@ -1584,16 +1593,13 @@ function createItemRow(item, index, hasAnyColor = true) {
         } else if (isMesh) {
             // Mesh width AND length
             const meshContainer = document.createElement('div');
-            meshContainer.style.display = 'flex';
-            meshContainer.style.flexDirection = 'column';
-            meshContainer.style.gap = '8px';
+            meshContainer.className = 'mesh-size-stack';
 
             // Width Select
             const widthSelect = document.createElement('select');
             widthSelect.className = 'form-select';
-            widthSelect.style.width = '100%';
             const screenWidths = ['0.50', '0.60', '0.70', '0.80', '0.90', '1.00', '1.10', '1.20', '1.50', '1.80', '2.00', '2.50'];
-            
+
             widthSelect.innerHTML = '<option value="">רוחב</option>';
             widthSelect.dir = 'rtl';
             screenWidths.forEach(w => {
@@ -1611,7 +1617,7 @@ function createItemRow(item, index, hasAnyColor = true) {
             // Length Display/Input
             const lengthDiv = document.createElement('div');
             if (item.is_roll) {
-                lengthDiv.innerHTML = `<span style="font-size: 0.8rem; font-weight: 700; color: var(--primary-color);">אורך: ${(30 * item.quantity).toFixed(1)}מ' (גליל)</span>`;
+                lengthDiv.innerHTML = `<span class="mesh-roll-length-text" style="font-size: 0.78rem; font-weight: 700; color: var(--primary-color);">אורך: ${(30 * item.quantity).toFixed(1)}מ' (גליל)</span>`;
             } else {
                 const lengthInput = document.createElement('input');
                 lengthInput.type = 'text';
@@ -1621,7 +1627,6 @@ function createItemRow(item, index, hasAnyColor = true) {
                 lengthInput.placeholder = "אורך (מ')";
                 lengthInput.step = '0.1';
                 lengthInput.dir = 'rtl';
-                lengthInput.style.width = '100%';
                 lengthInput.addEventListener('input', (e) => {
                     item.length = parseFloat(e.target.value) || 0;
                     calculateTotal();
@@ -1640,49 +1645,49 @@ function createItemRow(item, index, hasAnyColor = true) {
             sizeInput.dir = 'rtl';
             sizeInput.value = item.size || '';
             sizeInput.placeholder = 'מידה';
-            sizeInput.style.width = '100px';
             sizeInput.addEventListener('input', (e) => {
                 item.size = e.target.value;
                 updateRowTotal();
                 calculateTotal();
             });
             sizeInput.addEventListener('change', () => {
-                 renderDealItems();
+                renderDealItems();
             });
             sizeCell.appendChild(sizeInput);
         }
     } else {
-        sizeCell.textContent = '-';
-        sizeCell.style.textAlign = 'center';
-        sizeCell.style.color = 'var(--text-tertiary)';
+        const dash = document.createElement('div');
+        dash.className = 'item-empty-dash';
+        dash.textContent = '-';
+        sizeCell.appendChild(dash);
     }
-    
+
     // Notes
     const notesCell = document.createElement('td');
     const notesInput = document.createElement('textarea');
     notesInput.className = 'form-input item-notes-input';
+    notesInput.rows = 1;
     notesInput.dataset.itemId = item.id;
-    notesInput.style.width = '100%';
-    notesInput.style.minHeight = '40px';
-    notesInput.style.fontSize = '0.85rem';
-    notesInput.style.resize = 'vertical';
     notesInput.placeholder = 'הערה לפריט...';
     notesInput.value = item.notes || '';
     notesInput.addEventListener('input', (e) => {
         item.notes = e.target.value;
+        autoResizeDealNotes(e.target);
     });
     notesCell.appendChild(notesInput);
+    if (item.notes) {
+        requestAnimationFrame(() => autoResizeDealNotes(notesInput));
+    }
 
-    
     // Total
     const totalCell = document.createElement('td');
-    
-    // Calculate total with mesh logic
-    let quantityMultiplier = 1;
-    
+    const totalValueEl = document.createElement('div');
+    totalValueEl.className = 'item-total-value';
+    totalCell.appendChild(totalValueEl);
+
     const updateRowTotal = () => {
         let quantityMultiplier = 1;
-        
+
         if (product && isMeshProduct(product)) {
             if (item.is_roll) {
                 quantityMultiplier = 30;
@@ -1693,21 +1698,17 @@ function createItemRow(item, index, hasAnyColor = true) {
                 }
             }
         }
-        
+
         const total = (parseFloat(item.quantity) || 0) * quantityMultiplier * (parseFloat(item.unit_price) || 0);
-        totalCell.textContent = `₪${total.toFixed(2)}`;
-        totalCell.style.fontWeight = '600';
+        totalValueEl.textContent = `₪${total.toFixed(2)}`;
     };
 
     updateRowTotal();
-    
+
     // Actions
     const actionsCell = document.createElement('td');
     const actionsWrapper = document.createElement('div');
-    actionsWrapper.style.display = 'flex';
-    actionsWrapper.style.gap = '0.4rem';
-    actionsWrapper.style.alignItems = 'center';
-    actionsWrapper.style.flexWrap = 'nowrap';
+    actionsWrapper.className = 'item-actions-wrapper';
 
     const duplicateBtn = document.createElement('button');
     duplicateBtn.type = 'button';
@@ -1732,7 +1733,7 @@ function createItemRow(item, index, hasAnyColor = true) {
     actionsWrapper.appendChild(duplicateBtn);
     actionsWrapper.appendChild(deleteBtn);
     actionsCell.appendChild(actionsWrapper);
-    
+
     tr.appendChild(productCell);
     tr.appendChild(quantityCell);
     tr.appendChild(priceCell);
@@ -1743,8 +1744,11 @@ function createItemRow(item, index, hasAnyColor = true) {
     tr.appendChild(notesCell);
     tr.appendChild(totalCell);
     tr.appendChild(actionsCell);
-    
-    return tr;
+
+    fragment.appendChild(stripTr);
+    fragment.appendChild(tr);
+
+    return fragment;
 }
 
 function duplicateDealItem(index) {

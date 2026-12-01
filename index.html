@@ -7,7 +7,7 @@
     <title>מערכת ניהול עסקאות</title>
     <link rel="icon" type="image/png" href="images/growth-icon.png">
     <link rel="apple-touch-icon" href="images/growth-icon.png">
-    <link rel="stylesheet" href="styles.css">
+    <link rel="stylesheet" href="styles.css?v=2.09">
     <link rel="stylesheet" href="responsive.css">
     <link rel="manifest" href="manifest.json">
     <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
@@ -312,33 +312,35 @@
                         </button>
                     </div>
 
-                    <table class="items-table" id="items-table">
-                        <colgroup>
-                            <col style="width: 25%;"> <!-- Product -->
-                            <col style="width: 10%;"> <!-- Qty -->
-                            <col style="width: 10%;"> <!-- Price -->
-                            <col id="deal-color-col" style="width: 10%;"> <!-- Color -->
-                            <col style="width: 10%;"> <!-- Size -->
-                            <col style="width: 15%;"> <!-- Notes -->
-                            <col style="width: 10%;"> <!-- Total -->
-                            <col style="width: 10%;"> <!-- Actions -->
-                        </colgroup>
-                        <thead>
-                            <tr>
-                                <th>מוצר</th>
-                                <th>כמות</th>
-                                <th>מחיר יחידה (₪)</th>
-                                <th id="deal-color-head">צבע</th>
-                                <th>מידה</th>
-                                <th>הערות</th>
-                                <th>סה"כ</th>
-                                <th>פעולות</th>
-                            </tr>
-                        </thead>
-                        <tbody id="items-tbody">
-                            <!-- Items will be added here dynamically -->
-                        </tbody>
-                    </table>
+                    <div class="deal-items-table-wrap">
+                        <table class="items-table" id="items-table">
+                            <colgroup>
+                                <col style="width: 23%;"> <!-- Product -->
+                                <col style="width: 10%;"> <!-- Qty -->
+                                <col style="width: 13%;"> <!-- Price -->
+                                <col id="deal-color-col" style="width: 10%;"> <!-- Color -->
+                                <col style="width: 10%;"> <!-- Size -->
+                                <col style="width: 16%;"> <!-- Notes -->
+                                <col style="width: 9%;"> <!-- Total -->
+                                <col style="width: 9%;"> <!-- Actions -->
+                            </colgroup>
+                            <thead>
+                                <tr>
+                                    <th>מוצר</th>
+                                    <th>כמות</th>
+                                    <th>מחיר יחידה (₪)</th>
+                                    <th id="deal-color-head">צבע</th>
+                                    <th>מידה</th>
+                                    <th>הערות</th>
+                                    <th>סה"כ</th>
+                                    <th>פעולות</th>
+                                </tr>
+                            </thead>
+                            <tbody id="items-tbody">
+                                <!-- Items will be added here dynamically -->
+                            </tbody>
+                        </table>
+                    </div>
 
                     <div id="empty-state" class="text-center" style="padding: 3rem; color: var(--text-tertiary);">
                         <p style="font-size: 1.2rem;">🛒 לא נוספו מוצרים עדיין</p>
@@ -2485,6 +2487,6 @@
         <img id="image-preview-img" src="" alt="Product Preview">
     </div>
 
-    <script src="app.js?v=2.08"></script>
+    <script src="app.js?v=2.09"></script>
 </body>
 </html>

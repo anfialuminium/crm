@@ -3920,6 +3920,280 @@ body.blur-sensitive-data #global-search-input::placeholder {
     font-weight: 700;
 }
 
+/* ============================================
+   Deal Items Table — Unified Field Height & Top Category Strip
+   Scoped to #items-table to avoid affecting other tables
+   ============================================ */
+
+.deal-items-table-wrap {
+    width: 100%;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    border-radius: var(--radius-md);
+    margin-bottom: var(--spacing-lg);
+}
+
+#items-table {
+    --deal-ctrl-h: 42px;
+    width: 100% !important;
+    min-width: 860px;
+    border-collapse: collapse !important;
+    table-layout: auto;
+    margin-bottom: 0;
+    background: var(--bg-primary);
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-md);
+}
+
+#items-table thead th {
+    padding: 0.75rem 0.5rem;
+    font-size: 0.9rem;
+    white-space: nowrap;
+}
+
+#items-table tbody tr.item-strip-row,
+#items-table tbody tr.item-row {
+    background: var(--bg-primary);
+    transition: background-color 150ms ease;
+}
+
+#items-table tbody tr.item-strip-row:hover,
+#items-table tbody tr.item-strip-row:hover + tr.item-row,
+#items-table tbody tr.item-strip-row:has(+ tr.item-row:hover),
+#items-table tbody tr.item-row:hover {
+    background: var(--bg-secondary);
+}
+
+#items-table tbody tr.item-strip-row td {
+    padding: 0.5rem 0.65rem 0.45rem !important;
+    border-bottom: 1px dashed var(--border-color);
+    vertical-align: middle;
+    white-space: normal;
+}
+
+#items-table tbody tr.item-row td {
+    padding: 0.55rem 0.4rem 0.8rem !important;
+    border-bottom: 1px solid var(--border-color);
+    vertical-align: top;
+    white-space: normal;
+}
+
+#items-table tbody tr.item-row td:first-child {
+    padding-right: 0.65rem !important;
+}
+
+#items-table tbody tr.item-row td:last-child {
+    padding-left: 0.65rem !important;
+}
+
+#items-table tbody tr.item-row:last-child td {
+    border-bottom: none;
+}
+
+#items-table .item-strip-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    flex-wrap: wrap;
+}
+
+#items-table .item-strip-categories {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+    flex-wrap: wrap;
+}
+
+#items-table .item-index-badge {
+    font-size: 0.78rem;
+    font-weight: 600;
+    color: var(--text-secondary);
+    white-space: nowrap;
+}
+
+#items-table .category-pills {
+    margin-bottom: 0;
+    gap: 0.3rem;
+}
+
+#items-table .item-strip-meta {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+}
+
+#items-table .item-strip-option {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    font-size: 0.78rem;
+    font-weight: 600;
+    color: var(--primary-dark);
+    background: #eff6ff;
+    border: 1px solid #bfdbfe;
+    padding: 0.15rem 0.6rem;
+    border-radius: 999px;
+    cursor: pointer;
+    user-select: none;
+}
+
+#items-table .item-strip-option input[type="checkbox"] {
+    accent-color: var(--primary-color);
+    cursor: pointer;
+    margin: 0;
+}
+
+#items-table .item-strip-badge {
+    font-size: 0.75rem;
+    font-weight: 500;
+    color: var(--text-secondary);
+    background: var(--bg-tertiary);
+    padding: 0.15rem 0.55rem;
+    border-radius: 6px;
+    white-space: nowrap;
+}
+
+#items-table .form-select {
+    display: flex;
+    align-items: center;
+    vertical-align: top;
+    appearance: none;
+    -webkit-appearance: none;
+    -moz-appearance: none;
+    height: var(--deal-ctrl-h);
+    padding: 0 0.6rem 0 1.7rem;
+    font-size: 0.9rem;
+    line-height: 1.2;
+    width: 100%;
+    min-width: 86px;
+    background-color: var(--bg-primary);
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='13' height='13' viewBox='0 0 24 24' fill='none' stroke='%23475569' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'%3E%3C/polyline%3E%3C/svg%3E");
+    background-repeat: no-repeat;
+    background-position: left 8px center;
+    cursor: pointer;
+}
+
+#items-table .form-select::picker-icon {
+    display: none;
+}
+
+#items-table .item-row td:first-child .form-select {
+    min-width: 170px;
+}
+
+#items-table .form-input:not(textarea) {
+    display: block;
+    vertical-align: top;
+    height: var(--deal-ctrl-h);
+    padding: 0 0.6rem;
+    font-size: 0.9rem;
+    line-height: normal;
+    width: 100%;
+    min-width: 82px;
+}
+
+#items-table .stepper-container {
+    height: var(--deal-ctrl-h);
+    padding: 3px;
+    gap: 2px;
+    width: 100%;
+    justify-content: space-between;
+}
+
+#items-table .stepper-btn {
+    width: 26px;
+    height: calc(var(--deal-ctrl-h) - 10px);
+    border-radius: 5px;
+    font-size: 1.05rem;
+    flex-shrink: 0;
+}
+
+#items-table .stepper-btn:active {
+    transform: scale(0.96);
+}
+
+#items-table .stepper-input {
+    height: 100%;
+    font-size: 0.9rem;
+    font-variant-numeric: tabular-nums;
+    min-width: 0;
+    flex: 1 1 auto;
+}
+
+#items-table .qty-stepper-input {
+    width: 36px;
+}
+
+#items-table .price-stepper-input {
+    width: 50px;
+}
+
+#items-table .stepper-currency {
+    font-weight: 700;
+    font-size: 0.95rem;
+    color: var(--text-secondary);
+    flex-shrink: 0;
+    padding-inline: 2px;
+}
+
+#items-table .item-notes-input {
+    width: 100%;
+    height: var(--deal-ctrl-h);
+    min-height: var(--deal-ctrl-h);
+    padding: 9px 10px;
+    line-height: 20px;
+    font-size: 0.875rem;
+    resize: none;
+    overflow: hidden;
+    display: block;
+}
+
+#items-table .item-total-value {
+    height: var(--deal-ctrl-h);
+    display: inline-flex;
+    align-items: center;
+    font-weight: 700;
+    font-size: 0.95rem;
+    font-variant-numeric: tabular-nums;
+    color: var(--text-primary);
+    white-space: nowrap;
+}
+
+#items-table .item-empty-dash {
+    height: var(--deal-ctrl-h);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--text-tertiary);
+}
+
+#items-table .mesh-size-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+#items-table .item-actions-wrapper {
+    display: flex;
+    align-items: center;
+    gap: 0.35rem;
+    flex-wrap: nowrap;
+}
+
+#items-table .item-actions-wrapper .btn-icon {
+    width: 36px;
+    height: var(--deal-ctrl-h);
+    padding: 0;
+    flex-shrink: 0;
+}
+
+#items-table .item-actions-wrapper .btn-icon:active {
+    transform: scale(0.96);
+}
+
+
 
 
 
