@@ -11522,7 +11522,7 @@ async function loadAuditLog() {
                                                 <div class="audit-change-label" style="min-width: 120px;">${c.label}</div>
                                                 <div class="audit-change-values" style="display: flex; align-items: center; gap: 0.75rem; flex: 1; justify-content: flex-start; ${isLongText ? 'flex-direction: column; align-items: flex-start; width: 100%;' : ''}">
                                                     <span class="audit-change-old" style="color: var(--text-tertiary); ${isLongText ? 'max-width: none; white-space: normal; overflow: visible;' : ''}" title="${c.old}">${(c.old && c.old !== '-') ? `<span class="sensitive-data">${c.old}</span>` : '-'}</span>
-                                                    <span class="audit-change-arrow" style="color: var(--primary-color); ${isLongText ? 'transform: rotate(90deg); margin: 0.25rem 0;' : ''}">←</span>
+                                                    <span class="audit-change-arrow" style="color: var(--primary-color); ${isLongText ? 'margin: 0.25rem 0;' : ''}">${isLongText ? '↓' : '←'}</span>
                                                     <span class="audit-change-new" style="color: var(--success-color); font-weight: 600; ${isLongText ? 'max-width: none; white-space: normal; overflow: visible;' : ''}" title="${c.new}">${(c.new && c.new !== '-') ? `<span class="sensitive-data">${c.new}</span>` : '-'}</span>
                                                 </div>
                                             </div>
