@@ -10694,51 +10694,30 @@ async function sendCallNotification(phoneNumber, customerName, contactName) {
         return false;
     }
     
-    const cleanNumber = phoneNumber.replace(/[^0-9+]/g, '');
-    
-    // Clean and normalize names
-    const cleanCust = (customerName || '').replace(/[\r\n\t]+/g, ' ').trim();
-    const cleanCont = (contactName || '').replace(/[\r\n\t]+/g, ' ').trim();
-    
-    let title = 'חיוג מה-CRM';
-    let message = `📞 ${phoneNumber}\nלחץ כאן לחיוג מיידי מהאייפון`;
-    
-    if (cleanCust && cleanCont && cleanCust !== cleanCont && cleanCont !== 'ללא איש קשר' && cleanCont !== '-') {
-        title = `🏢 ${cleanCust} • 👤 ${cleanCont}`;
-        message = `לקוח: ${cleanCust}\nאיש קשר: ${cleanCont}\n📞 ${phoneNumber}\nלחץ כאן לחיוג מיידי`;
-    } else if (cleanCust) {
-        title = `🏢 לקוח: ${cleanCust}`;
-        message = `לקוח: ${cleanCust}\n📞 ${phoneNumber}\nלחץ כאן לחיוג מיידי`;
-    } else if (cleanCont && cleanCont !== 'ללא איש קשר' && cleanCont !== '-') {
-        title = `👤 איש קשר: ${cleanCont}`;
-        message = `איש קשר: ${cleanCont}\n📞 ${phoneNumber}\nלחץ כאן לחיוג מיידי`;
-    }
-    
     try {
-        const response = await fetch('https://ntfy.sh', {
+        const response = await fetch('/api/notify-call', {
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json'
             },
             body: JSON.stringify({
                 topic: topic,
-                title: title,
-                message: message,
-                tags: ['telephone_receiver', 'iphone'],
-                click: `tel:${cleanNumber}`,
-                actions: [
-                    {
-                        action: 'view',
-                        label: 'חייג עכשיו 📞',
-                        url: `tel:${cleanNumber}`
-                    }
-                ]
+                phoneNumber: phoneNumber,
+                customerName: customerName || '',
+                contactName: contactName || ''
             })
         });
         
-        return response.ok;
+        if (!response.ok) {
+            const errData = await response.json().catch(() => ({}));
+            console.error('Failed to send call notification via /api/notify-call:', response.status, errData);
+            return false;
+        }
+        
+        const data = await response.json().catch(() => ({}));
+        return Boolean(data.success);
     } catch (err) {
-        console.error('Failed to send call notification via ntfy:', err);
+        console.error('Failed to send call notification via /api/notify-call:', err);
         return false;
     }
 }
