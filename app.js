@@ -3280,11 +3280,8 @@ function renderCustomerHistory(containerId) {
                     </ul>
                 `;
             } else {
-                bodyHtml += `
-                    <div class="customer-history-body ${item.completed ? 'completed-text' : ''}">
-                        <span class="sensitive-data">${formatCustomerHistoryBody(item.content || '-')}</span>
-                    </div>
-                `;
+                const bodyText = String(item.content || '-').trim() || '-';
+                bodyHtml += `<div class="customer-history-body ${item.completed ? 'completed-text' : ''}"><span class="sensitive-data">${formatCustomerHistoryBody(bodyText)}</span></div>`;
             }
 
             // Context chips

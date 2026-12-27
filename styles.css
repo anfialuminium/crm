@@ -4422,6 +4422,8 @@ body.blur-sensitive-data #global-search-input::placeholder {
     font-size: 0.92rem;
     color: var(--text-primary);
     margin-bottom: 0.25rem;
+    text-align: right;
+    direction: rtl;
 }
 
 .customer-history-body {
@@ -4431,6 +4433,8 @@ body.blur-sensitive-data #global-search-input::placeholder {
     word-break: break-word;
     line-height: 1.5;
     text-wrap: pretty;
+    text-align: right;
+    direction: rtl;
 }
 
 .customer-history-body.completed-text {
@@ -4445,6 +4449,8 @@ body.blur-sensitive-data #global-search-input::placeholder {
     display: flex;
     flex-direction: column;
     gap: 0.25rem;
+    text-align: right;
+    direction: rtl;
 }
 
 .customer-history-checklist li {
