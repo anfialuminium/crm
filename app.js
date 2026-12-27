@@ -2851,85 +2851,1118 @@ function editCustomer(customer) {
     openNewCustomerModal();
 }
 
-async function loadCustomerNotesHistory(customerId, containerId = 'customer-notes-history') {
-    const container = document.getElementById(containerId);
-    if (!container) return;
-    
-    container.innerHTML = '<div class="spinner"></div>';
-    
-    try {
-        // Fetch activities for this customer
-        const { data: activities, error } = await supabaseClient
-            .from('activities')
-            .select('*')
-            .eq('customer_id', customerId)
-            .order('created_at', { ascending: false });
-            
-        if (error) throw error;
-        
-        if (!activities || activities.length === 0) {
-            container.innerHTML = '<p style="color: var(--text-tertiary); text-align: center;">אין היסטוריית הערות או פעילויות</p>';
-            return;
+const customerHistoryState = {};
+let customerHistoryLoadSeq = 0;
+
+function parseCustomerHistoryDate(value, fallbackIso = null) {
+    const parseSingle = (raw) => {
+        if (!raw) return null;
+        if (raw instanceof Date) {
+            return isNaN(raw.getTime()) ? null : raw;
         }
-        
-        container.innerHTML = activities.map(activity => {
-            const createdDate = new Date(activity.created_at).toLocaleString('he-IL', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
-            const activityDate = activity.activity_date ? new Date(activity.activity_date).toLocaleString('he-IL', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : null;
-            const type = activity.activity_type || 'כללי';
-            
-            // Determine source label and icon based on type
-            let sourceLabel = 'פעילות';
-            let icon = APP_ICONS.CALENDAR;
-            
-            if (type === 'הערה') {
-                sourceLabel = 'הערה';
-                icon = APP_ICONS.NOTE;
-            } else if (type === 'שיחה' || type === 'Phone') {
-                sourceLabel = 'שיחה';
-                icon = '';
-            } else if (type === 'מייל' || type === 'Mail') {
-                sourceLabel = 'מייל';
-                icon = APP_ICONS.MAIL;
-            } else if (type === 'פגישה' || type === 'Meeting') {
-                sourceLabel = 'פגישה';
-                icon = APP_ICONS.CALENDAR;
-            } else if (type === 'משימה' || type === 'Task') {
-                sourceLabel = 'משימה';
-                icon = APP_ICONS.CHECK_CIRCLE;
+        const cleaned = String(raw)
+            .replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '')
+            .trim();
+        if (!cleaned || cleaned === '-') return null;
+
+        // Match DD.MM.YYYY or DD/MM/YYYY or DD-MM-YYYY with optional HH:MM(:SS)
+        const ilMatch = cleaned.match(/^(\d{1,2})[./-](\d{1,2})[./-](\d{2,4})(?:[,\s]+(\d{1,2}):(\d{2})(?::(\d{2}))?)?$/);
+        if (ilMatch) {
+            const day = parseInt(ilMatch[1], 10);
+            const month = parseInt(ilMatch[2], 10) - 1;
+            let year = parseInt(ilMatch[3], 10);
+            if (year < 100) year += 2000;
+            const hours = ilMatch[4] ? parseInt(ilMatch[4], 10) : 0;
+            const minutes = ilMatch[5] ? parseInt(ilMatch[5], 10) : 0;
+            const seconds = ilMatch[6] ? parseInt(ilMatch[6], 10) : 0;
+            const parsed = new Date(year, month, day, hours, minutes, seconds);
+            if (!isNaN(parsed.getTime())) return parsed;
+        }
+
+        // Standard ISO / RFC date parsing
+        const parsed = new Date(cleaned);
+        return isNaN(parsed.getTime()) ? null : parsed;
+    };
+
+    const exact = parseSingle(value);
+    if (exact) {
+        return { date: exact, timestamp: exact.getTime(), hasExactDate: true };
+    }
+
+    const fallback = parseSingle(fallbackIso);
+    if (fallback) {
+        return { date: fallback, timestamp: fallback.getTime(), hasExactDate: false };
+    }
+
+    return { date: null, timestamp: 0, hasExactDate: false };
+}
+
+function formatCustomerHistoryDate(dateObj, hasExactDate = true) {
+    if (!dateObj || isNaN(dateObj.getTime())) return 'ללא תאריך';
+    const formatted = dateObj.toLocaleString('he-IL', {
+        day: '2-digit',
+        month: '2-digit',
+        year: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit'
+    });
+    return hasExactDate ? formatted : `${formatted} (משוער)`;
+}
+
+function parseContactNotesForHistory(notesStr) {
+    if (!notesStr || !String(notesStr).trim()) return [];
+    const text = String(notesStr);
+    const headerRegex = /\[([^\]]+?)\s-\s([^\]]+?)\]\r?\n/g;
+    const matches = [];
+    let m;
+
+    while ((m = headerRegex.exec(text)) !== null) {
+        matches.push({
+            index: m.index,
+            bodyStart: m.index + m[0].length,
+            timestamp: m[1].trim(),
+            author: m[2].trim()
+        });
+    }
+
+    if (matches.length === 0) {
+        return [{
+            timestamp: '-',
+            author: 'הערה ישנה',
+            content: text.trim(),
+            isLegacy: true
+        }];
+    }
+
+    const entries = [];
+    const leadingText = text.slice(0, matches[0].index).trim();
+    if (leadingText) {
+        entries.push({
+            timestamp: '-',
+            author: 'הערה ישנה',
+            content: leadingText,
+            isLegacy: true
+        });
+    }
+
+    for (let i = 0; i < matches.length; i++) {
+        const end = i + 1 < matches.length ? matches[i + 1].index : text.length;
+        const content = text.slice(matches[i].bodyStart, end).trim();
+        if (content) {
+            entries.push({
+                timestamp: matches[i].timestamp,
+                author: matches[i].author,
+                content,
+                isLegacy: false
+            });
+        }
+    }
+
+    return entries;
+}
+
+function findCustomerMentionsInText(text, dealIdSet, contactIdSet) {
+    if (!text) return [];
+    const str = String(text);
+    const regex = /@\[(Deal|Contact):([^|\]]+)\|([^\]]+)\]|\[([^|\]]+)\|(Deal|Contact):([^@\]]+)@\]/gi;
+    const found = [];
+    const seen = new Set();
+    let match;
+
+    while ((match = regex.exec(str)) !== null) {
+        const rawType = (match[1] || match[5] || '').toLowerCase();
+        const rawId = (match[2] || match[6] || '').trim();
+        const label = (match[3] || match[4] || '').trim();
+        const normalizedId = rawId.toLowerCase();
+
+        if (rawType === 'deal' && dealIdSet.has(normalizedId)) {
+            const key = `deal:${normalizedId}`;
+            if (!seen.has(key)) {
+                seen.add(key);
+                found.push({ type: 'Deal', id: rawId, label });
             }
-            
+        } else if (rawType === 'contact' && contactIdSet.has(normalizedId)) {
+            const key = `contact:${normalizedId}`;
+            if (!seen.has(key)) {
+                seen.add(key);
+                found.push({ type: 'Contact', id: rawId, label });
+            }
+        }
+    }
+
+    return found;
+}
+
+function formatCustomerHistoryBody(text) {
+    if (!text) return '-';
+    const safeHtml = String(text)
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
+    return formatActivityText(safeHtml);
+}
+
+function truncateHistorySnippet(text, maxLen = 55) {
+    if (!text) return '';
+    const cleaned = String(text)
+        .replace(/@\[(?:Deal|Order|Contact|Supplier):[^|\]]+\|([^\]]+)\]/gi, '$1')
+        .replace(/\[([^|\]]+)\|(?:Deal|Order|Contact|Supplier):[^@\]]+@\]/gi, '$1')
+        .replace(/\[([^\]]+)\]\s*\((https?:\/\/[^)]+)\)/gi, '$1')
+        .replace(/\*\*(.*?)\*\*/g, '$1')
+        .replace(/\s+/g, ' ')
+        .trim();
+    if (cleaned.length <= maxLen) return cleaned;
+    return cleaned.slice(0, maxLen).trim() + '…';
+}
+
+function getCustomerHistoryDealLabel(deal) {
+    if (!deal) return 'עסקה מקושרת';
+    const datePart = deal.created_at
+        ? new Date(deal.created_at).toLocaleDateString('he-IL', { day: '2-digit', month: '2-digit', year: '2-digit' })
+        : '';
+    const statusDisplay = deal.deal_status === 'זכייה' ? 'נסגר' : (deal.deal_status === 'הפסד' ? 'בוטל' : (deal.deal_status || ''));
+    const amountVal = Number(deal.final_amount ?? deal.total_amount ?? 0);
+    const amountPart = amountVal > 0 ? `₪${amountVal.toLocaleString('he-IL')}` : '';
+    const parts = [
+        datePart ? `עסקה ${datePart}` : 'עסקה',
+        amountPart,
+        statusDisplay
+    ].filter(Boolean);
+    return parts.join(' • ');
+}
+
+function getCustomerHistoryActivityIcon(type) {
+    if (type === 'הערה') return APP_ICONS.NOTE;
+    if (type === 'שיחה' || type === 'Phone') {
+        return '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"></path></svg>';
+    }
+    if (type === 'מייל' || type === 'Mail' || type === 'אימייל') return APP_ICONS.MAIL;
+    if (type === 'פגישה' || type === 'Meeting') return APP_ICONS.CALENDAR;
+    if (type === 'משימה' || type === 'Task') return APP_ICONS.CHECK_CIRCLE;
+    return APP_ICONS.CALENDAR;
+}
+
+async function queryTableByMentionIds(table, column, selectCols, ids) {
+    if (!ids || ids.length === 0) return [];
+    const safeIds = [...new Set(ids.map(id => String(id || '').replace(/[^a-zA-Z0-9_-]/g, '')).filter(Boolean))];
+    if (safeIds.length === 0) return [];
+
+    const chunkSize = 15;
+    const chunks = [];
+    for (let i = 0; i < safeIds.length; i += chunkSize) {
+        chunks.push(safeIds.slice(i, i + chunkSize));
+    }
+
+    const results = [];
+    await Promise.all(chunks.map(async (chunk) => {
+        try {
+            const orClause = chunk.map(id => `${column}.ilike.%${id}%`).join(',');
+            const { data, error } = await supabaseClient
+                .from(table)
+                .select(selectCols)
+                .or(orClause);
+            if (!error && Array.isArray(data)) {
+                results.push(...data);
+            }
+        } catch (err) {
+            console.warn(`Mention query skipped for ${table}.${column}:`, err);
+        }
+    }));
+
+    return results;
+}
+
+function hideCustomerDetailsForDrilldown(originCustomerId) {
+    const modal = document.getElementById('customer-details-modal');
+    if (modal && modal.classList.contains('active')) {
+        window.returnToCustomerId = originCustomerId;
+        modal.classList.remove('active');
+    }
+}
+
+function openActivityFromCustomerHistory(activityId, originCustomerId) {
+    hideCustomerDetailsForDrilldown(originCustomerId);
+    viewActivityDetails(activityId);
+}
+
+function openContactFromCustomerHistory(contactId, originCustomerId) {
+    hideCustomerDetailsForDrilldown(originCustomerId);
+    viewContactDetails(contactId);
+}
+
+function openDealFromCustomerHistory(dealId, originCustomerId) {
+    hideCustomerDetailsForDrilldown(originCustomerId);
+    viewDealDetails(dealId);
+}
+
+async function openNoteFromCustomerHistory(noteId, originCustomerId) {
+    if (!Array.isArray(notes) || !notes.find(n => n.note_id === noteId)) {
+        if (typeof loadNotes === 'function') {
+            await loadNotes();
+        }
+    }
+    if (!notes.find(n => n.note_id === noteId)) {
+        try {
+            const { data } = await supabaseClient
+                .from('notes')
+                .select('*')
+                .eq('note_id', noteId)
+                .maybeSingle();
+            if (data) notes.push(data);
+        } catch (err) {
+            console.warn('Could not load note for modal:', err);
+        }
+    }
+    hideCustomerDetailsForDrilldown(originCustomerId);
+    openNoteModal(noteId);
+}
+
+function openCustomerFromCustomerHistory(targetCustomerId) {
+    if (!targetCustomerId) return;
+    viewCustomerDetails(targetCustomerId);
+}
+
+function refreshOpenCustomerHistory() {
+    const viewCustomerModal = document.getElementById('customer-details-modal');
+    if (viewCustomerModal && viewCustomerModal.classList.contains('active') && viewCustomerModal.dataset.currentCustomerId) {
+        loadCustomerNotesHistory(viewCustomerModal.dataset.currentCustomerId, 'view-customer-notes-history');
+    }
+    const editCustomerModal = document.getElementById('customer-modal');
+    if (editCustomerModal && editCustomerModal.classList.contains('active')) {
+        const form = document.getElementById('customer-form');
+        if (form && form.dataset.customerId) {
+            loadCustomerNotesHistory(form.dataset.customerId, 'customer-notes-history');
+        }
+    }
+}
+
+function setCustomerHistoryFilter(containerId, filterKey) {
+    const state = customerHistoryState[containerId];
+    if (!state) return;
+    state.activeFilter = filterKey;
+    renderCustomerHistory(containerId);
+}
+
+function renderCustomerHistory(containerId) {
+    const container = document.getElementById(containerId);
+    const state = customerHistoryState[containerId];
+    if (!container || !state) return;
+
+    const { customerId, items, counts } = state;
+    let activeFilter = state.activeFilter || 'all';
+    if (activeFilter !== 'all' && (!counts[activeFilter] || counts[activeFilter] === 0)) {
+        activeFilter = 'all';
+        state.activeFilter = 'all';
+    }
+
+    if (!items || items.length === 0) {
+        container.innerHTML = '<div class="customer-history-empty">אין היסטוריית הערות או פעילויות ללקוח זה</div>';
+        return;
+    }
+
+    const filterDefinitions = [
+        { key: 'all', label: 'הכל', count: items.length },
+        { key: 'activity', label: 'פעילויות', count: counts.activity || 0 },
+        { key: 'customer_note', label: 'הערות לקוח', count: counts.customer_note || 0 },
+        { key: 'activity_note', label: 'הערות בפעילויות', count: counts.activity_note || 0 },
+        { key: 'contact_note', label: 'אנשי קשר', count: counts.contact_note || 0 },
+        { key: 'deal_note', label: 'עסקאות', count: counts.deal_note || 0 },
+        { key: 'sticky_note', label: 'פתקים', count: counts.sticky_note || 0 },
+        { key: 'mention', label: 'אזכורים (@)', count: counts.mention || 0 }
+    ];
+
+    const visibleFilters = filterDefinitions.filter(f => f.key === 'all' || f.count > 0);
+    const filteredItems = activeFilter === 'all'
+        ? items
+        : items.filter(item => item.category === activeFilter);
+
+    const filtersHtml = visibleFilters.length > 2 ? `
+        <div class="customer-history-filters">
+            ${visibleFilters.map(f => `
+                <button type="button"
+                    class="customer-history-filter-btn ${activeFilter === f.key ? 'active' : ''}"
+                    onclick="setCustomerHistoryFilter('${containerId}', '${f.key}')">
+                    <span>${f.label}</span>
+                    <span class="customer-history-filter-count">${f.count}</span>
+                </button>
+            `).join('')}
+        </div>
+    ` : `
+        <div class="customer-history-filters" style="justify-content: space-between;">
+            <span style="font-size: 0.8rem; color: var(--text-secondary); font-weight: 500;">
+                סה"כ <strong style="font-variant-numeric: tabular-nums;">${items.length}</strong> רשומות
+            </span>
+        </div>
+    `;
+
+    const itemsHtml = filteredItems.length === 0
+        ? '<div class="customer-history-empty">אין פריטים בקטגוריה זו</div>'
+        : filteredItems.map(item => {
+            const safeCustomerId = escapeHtml(String(customerId));
+            const dateDisplay = formatCustomerHistoryDate(item.date, item.hasExactDate);
+
+            // Action buttons
+            let actionsHtml = '';
+            if (item.category === 'activity' || item.category === 'customer_note') {
+                const actId = escapeHtml(String(item.activityId));
+                if (item.category === 'activity') {
+                    actionsHtml += `
+                        <button type="button"
+                            class="customer-history-action-btn ${item.completed ? 'done-active' : ''}"
+                            onclick="toggleActivityCompletion('${actId}', ${!item.completed})"
+                            title="${item.completed ? 'סמן כלא בוצע' : 'סמן כבוצע'}">
+                            ${item.completed ? APP_ICONS.CHECK_CIRCLE : APP_ICONS.CHECK}
+                        </button>
+                    `;
+                }
+                actionsHtml += `
+                    <button type="button" class="customer-history-action-btn" onclick="openActivityFromCustomerHistory('${actId}', '${safeCustomerId}')" title="צפה בפעילות">${APP_ICONS.EYE}</button>
+                    <button type="button" class="customer-history-action-btn" onclick="editActivity('${actId}')" title="ערוך">${APP_ICONS.EDIT}</button>
+                    <button type="button" class="customer-history-action-btn danger" onclick="deleteActivity('${actId}')" title="מחק">${APP_ICONS.TRASH}</button>
+                `;
+            } else if (item.category === 'activity_note') {
+                const actId = escapeHtml(String(item.activityId));
+                actionsHtml += `
+                    <button type="button"
+                        class="customer-history-action-btn ${item.completed ? 'done-active' : ''}"
+                        onclick="toggleActivityNoteCompletion(${Number(item.activityNoteId)}, '${actId}', ${!!item.completed})"
+                        title="${item.completed ? 'סמן כלא בוצע' : 'סמן כבוצע'}">
+                        ${item.completed ? APP_ICONS.CHECK_CIRCLE : APP_ICONS.CHECK}
+                    </button>
+                    <button type="button" class="customer-history-action-btn" onclick="openActivityFromCustomerHistory('${actId}', '${safeCustomerId}')" title="צפה בפעילות">${APP_ICONS.EYE}</button>
+                `;
+            } else if (item.category === 'contact_note') {
+                const cId = escapeHtml(String(item.contactId));
+                actionsHtml += `
+                    <button type="button" class="customer-history-action-btn" onclick="openContactFromCustomerHistory('${cId}', '${safeCustomerId}')" title="צפה באיש קשר">${APP_ICONS.EYE}</button>
+                `;
+            } else if (item.category === 'deal_note') {
+                const dId = escapeHtml(String(item.dealId));
+                actionsHtml += `
+                    <button type="button" class="customer-history-action-btn" onclick="openDealFromCustomerHistory('${dId}', '${safeCustomerId}')" title="צפה בעסקה">${APP_ICONS.EYE}</button>
+                `;
+            } else if (item.category === 'sticky_note') {
+                const nId = escapeHtml(String(item.noteId));
+                actionsHtml += `
+                    <button type="button" class="customer-history-action-btn" onclick="openNoteFromCustomerHistory('${nId}', '${safeCustomerId}')" title="פתח פתק">${APP_ICONS.EDIT}</button>
+                `;
+            } else if (item.category === 'mention' && item.openOnClick) {
+                actionsHtml += `
+                    <button type="button" class="customer-history-action-btn" onclick="${item.openOnClick}" title="פתח מקור">${APP_ICONS.EYE}</button>
+                `;
+            }
+
+            // Status pill (for activities and activity notes)
+            let statusPillHtml = '';
+            if (item.showStatus) {
+                statusPillHtml = item.completed
+                    ? '<span class="customer-history-status-pill done">בוצע</span>'
+                    : '<span class="customer-history-status-pill open">פתוח</span>';
+            }
+
+            // Body HTML
+            let bodyHtml = '';
+            if (item.title) {
+                bodyHtml += `<div class="customer-history-title"><span class="sensitive-data">${escapeHtml(String(item.title))}</span></div>`;
+            }
+            if (item.checklistItems && Array.isArray(item.checklistItems)) {
+                const doneCount = item.checklistItems.filter(ci => ci.completed).length;
+                bodyHtml += `
+                    <div style="font-size: 0.78rem; color: var(--text-tertiary); margin-bottom: 0.25rem; font-variant-numeric: tabular-nums;">
+                        הושלמו ${doneCount} מתוך ${item.checklistItems.length}
+                    </div>
+                    <ul class="customer-history-checklist">
+                        ${item.checklistItems.map(ci => `
+                            <li class="${ci.completed ? 'completed' : ''}">
+                                <span>${ci.completed ? '☑' : '☐'}</span>
+                                <span class="sensitive-data">${formatCustomerHistoryBody(ci.text || '')}</span>
+                            </li>
+                        `).join('')}
+                    </ul>
+                `;
+            } else {
+                bodyHtml += `
+                    <div class="customer-history-body ${item.completed ? 'completed-text' : ''}">
+                        <span class="sensitive-data">${formatCustomerHistoryBody(item.content || '-')}</span>
+                    </div>
+                `;
+            }
+
+            // Context chips
+            const chips = [];
+            if (item.parentActivityChip) {
+                const pa = item.parentActivityChip;
+                chips.push(`
+                    <span class="customer-history-chip clickable" onclick="openActivityFromCustomerHistory('${escapeHtml(String(pa.activityId))}', '${safeCustomerId}')" title="פתח את הפעילות">
+                        ${pa.icon} <span>מתוך ${escapeHtml(pa.type)}${pa.snippet ? `: <span class="sensitive-data">${escapeHtml(pa.snippet)}</span>` : ''}</span>
+                    </span>
+                `);
+            }
+            if (item.contactChip) {
+                const cc = item.contactChip;
+                chips.push(`
+                    <span class="customer-history-chip contact-chip clickable" onclick="openContactFromCustomerHistory('${escapeHtml(String(cc.contactId))}', '${safeCustomerId}')" title="צפה באיש הקשר">
+                        ${APP_ICONS.CONTACT} <span class="sensitive-data">${escapeHtml(cc.name)}${cc.role ? ` (${escapeHtml(cc.role)})` : ''}</span>
+                    </span>
+                `);
+            }
+            if (item.dealChip) {
+                const dc = item.dealChip;
+                chips.push(`
+                    <span class="customer-history-chip deal-chip clickable" onclick="openDealFromCustomerHistory('${escapeHtml(String(dc.dealId))}', '${safeCustomerId}')" title="צפה בעסקה">
+                        ${APP_ICONS.BRIEFCASE} <span class="sensitive-data">${escapeHtml(dc.label)}</span>
+                    </span>
+                `);
+            }
+            if (item.mentionOriginChip) {
+                const mo = item.mentionOriginChip;
+                chips.push(`
+                    <span class="customer-history-chip mention-chip ${mo.onClick ? 'clickable' : ''}" ${mo.onClick ? `onclick="${mo.onClick}"` : ''}>
+                        <span>${escapeHtml(mo.label)}${mo.subject ? `: <span class="sensitive-data">${escapeHtml(mo.subject)}</span>` : ''}</span>
+                    </span>
+                `);
+            }
+            if (item.activityDateText) {
+                chips.push(`<span class="customer-history-chip">${APP_ICONS.CLOCK} מועד: ${escapeHtml(item.activityDateText)}</span>`);
+            }
+            if (item.completedAtText) {
+                chips.push(`<span class="customer-history-chip" style="color: #15803d; border-color: #bbf7d0; background: #f0fdf4;">בוצע ב-${escapeHtml(item.completedAtText)}</span>`);
+            }
+            if (item.editedInfoText) {
+                chips.push(`<span class="customer-history-chip">${escapeHtml(item.editedInfoText)}</span>`);
+            }
+            if (item.isLocalNote) {
+                chips.push('<span class="customer-history-chip">שמור מקומית</span>');
+            }
+
+            const authorParts = [];
+            if (item.author && item.author !== '-') {
+                authorParts.push(`נכתב ע"י: ${escapeHtml(String(item.author))}`);
+            }
+            if (item.assignedTo && item.assignedTo !== item.author) {
+                authorParts.push(`משויך ל: ${escapeHtml(String(item.assignedTo))}`);
+            }
+
             return `
-                <div style="padding: 0.75rem; border-bottom: 1px solid var(--border-color); font-size: 0.9rem;">
-                    <div style="display: flex; justify-content: space-between; margin-bottom: 0.25rem;">
-                        <span style="font-weight: 600; color: var(--primary-color);">
-                            ${icon} ${sourceLabel}: ${type}
-                        </span>
-                        <div style="display: flex; gap: 0.5rem; align-items: center;">
-                             <span style="color: var(--text-tertiary); font-size: 0.8rem;">${createdDate}</span>
-                             <button onclick="editActivity('${activity.activity_id}')" type="button" style="background: none; border: none; cursor: pointer; font-size: 1rem; padding: 0 4px; color: var(--text-secondary);" title="ערוך">${APP_ICONS.EDIT}</button>
-                             <button onclick="deleteActivity('${activity.activity_id}')" type="button" style="background: none; border: none; cursor: pointer; font-size: 1rem; padding: 0 4px; color: var(--error-color);" title="מחק">${APP_ICONS.TRASH}</button>
+                <div class="customer-history-item cat-${item.category} ${item.completed ? 'is-completed' : ''}">
+                    <div class="customer-history-item-header">
+                        <div class="customer-history-badges">
+                            <span class="customer-history-source-badge cat-${item.category}">
+                                ${item.icon}
+                                <span>${escapeHtml(item.sourceLabel)}</span>
+                            </span>
+                            ${statusPillHtml}
+                        </div>
+                        <div class="customer-history-meta-right">
+                            <span class="customer-history-date">${escapeHtml(dateDisplay)}</span>
+                            ${actionsHtml}
                         </div>
                     </div>
-                    <div style="color: var(--text-primary); white-space: pre-wrap; overflow-wrap: break-word; word-break: break-word;">${formatActivityText(activity.description || '-')}</div>
-                    <div style="margin-top: 0.5rem; display: flex; justify-content: space-between; align-items: center; font-size: 0.8rem; color: var(--text-tertiary);">
-                        <span>
-                            ${activityDate && type !== 'הערה' ? `<strong>מועד הפעילות:</strong> ${activityDate}` : ''}
-                        </span>
-                        <span>
-                            ${activity.deal_id ? `
-                                <span onclick="viewDealDetails('${activity.deal_id}')" class="deal-link clickable-text" style="color: var(--primary-color); margin-bottom: 2px;">
-                                    ${APP_ICONS.BRIEFCASE} עסקה מקושרת
-                                </span>` : ''}
-                            נכתב ע"י: ${activity.created_by || 'מערכת'}
-                        </span>
-                    </div>
+                    ${bodyHtml}
+                    ${(chips.length > 0 || authorParts.length > 0) ? `
+                        <div class="customer-history-footer">
+                            <div class="customer-history-context-chips">${chips.join('')}</div>
+                            ${authorParts.length > 0 ? `<span>${authorParts.join(' • ')}</span>` : ''}
+                        </div>
+                    ` : ''}
                 </div>
             `;
         }).join('');
-        
+
+    container.innerHTML = `
+        ${filtersHtml}
+        <div class="customer-history-list">${itemsHtml}</div>
+    `;
+}
+
+async function loadCustomerNotesHistory(customerId, containerId = 'customer-notes-history') {
+    const container = document.getElementById(containerId);
+    if (!container) return;
+
+    const loadToken = String(++customerHistoryLoadSeq);
+    container.dataset.loadToken = loadToken;
+    container.innerHTML = '<div class="spinner"></div>';
+
+    try {
+        // 1. Fetch customer core record, linked contacts, and linked deals in parallel
+        const [customerRes, contactsRes, dealsRes] = await Promise.all([
+            supabaseClient
+                .from('customers')
+                .select('customer_id, business_name, primary_contact_id')
+                .eq('customer_id', customerId)
+                .maybeSingle(),
+            supabaseClient
+                .from('contacts')
+                .select('*')
+                .eq('customer_id', customerId),
+            supabaseClient
+                .from('deals')
+                .select('*')
+                .eq('customer_id', customerId)
+        ]);
+
+        if (container.dataset.loadToken !== loadToken) return;
+
+        const customerRecord = customerRes.data || customers.find(c => c.customer_id === customerId) || null;
+        const contactMap = new Map();
+        (contactsRes.data || []).forEach(c => contactMap.set(c.contact_id, c));
+
+        // Ensure primary_contact_id is also included even if contacts.customer_id wasn't set on it
+        if (customerRecord?.primary_contact_id && !contactMap.has(customerRecord.primary_contact_id)) {
+            const { data: primaryContact } = await supabaseClient
+                .from('contacts')
+                .select('*')
+                .eq('contact_id', customerRecord.primary_contact_id)
+                .maybeSingle();
+            if (primaryContact) {
+                contactMap.set(primaryContact.contact_id, primaryContact);
+            }
+        }
+
+        const customerContacts = Array.from(contactMap.values());
+        const contactIds = customerContacts.map(c => c.contact_id);
+        const contactIdSet = new Set(contactIds.map(id => String(id).toLowerCase()));
+
+        const customerDeals = dealsRes.data || [];
+        const dealMap = new Map();
+        customerDeals.forEach(d => dealMap.set(d.deal_id, d));
+        const dealIds = customerDeals.map(d => d.deal_id);
+        const dealIdSet = new Set(dealIds.map(id => String(id).toLowerCase()));
+
+        const mentionSearchIds = [...dealIds, ...contactIds];
+
+        // 2. Fetch linked activities (by customer_id, contact_id, deal_id), sticky notes, and cross-entity @mentions in parallel
+        const [
+            directActivitiesRes,
+            contactActivitiesData,
+            dealActivitiesData,
+            customerNotesData,
+            dealNotesData,
+            mentionedActivitiesRaw,
+            mentionedActivityNotesRaw,
+            mentionedContactsRaw,
+            mentionedDealsRaw,
+            mentionedCustomersRaw
+        ] = await Promise.all([
+            supabaseClient
+                .from('activities')
+                .select('*')
+                .eq('customer_id', customerId)
+                .order('created_at', { ascending: false }),
+            (contactIds.length > 0 && window.crmCapabilities?.contactInActivity !== false)
+                ? supabaseClient
+                    .from('activities')
+                    .select('*')
+                    .in('contact_id', contactIds)
+                    .then(r => (r.error ? [] : (r.data || [])))
+                    .catch(() => [])
+                : Promise.resolve([]),
+            dealIds.length > 0
+                ? supabaseClient
+                    .from('activities')
+                    .select('*')
+                    .in('deal_id', dealIds)
+                    .then(r => (r.error ? [] : (r.data || [])))
+                    .catch(() => [])
+                : Promise.resolve([]),
+            supabaseClient
+                .from('notes')
+                .select('*')
+                .eq('customer_id', customerId)
+                .then(r => (r.error ? [] : (r.data || [])))
+                .catch(() => []),
+            dealIds.length > 0
+                ? supabaseClient
+                    .from('notes')
+                    .select('*')
+                    .in('deal_id', dealIds)
+                    .then(r => (r.error ? [] : (r.data || [])))
+                    .catch(() => [])
+                : Promise.resolve([]),
+            queryTableByMentionIds('activities', 'description', '*', mentionSearchIds),
+            queryTableByMentionIds('activity_notes', 'content', '*', mentionSearchIds),
+            queryTableByMentionIds('contacts', 'notes', '*', mentionSearchIds),
+            queryTableByMentionIds('deals', 'notes', '*', mentionSearchIds),
+            queryTableByMentionIds('customers', 'notes', '*', mentionSearchIds)
+        ]);
+
+        if (container.dataset.loadToken !== loadToken) return;
+        if (directActivitiesRes.error) throw directActivitiesRes.error;
+
+        // Deduplicate directly & indirectly linked activities
+        const linkedActivityMap = new Map();
+        [
+            ...(directActivitiesRes.data || []),
+            ...(contactActivitiesData || []),
+            ...(dealActivitiesData || [])
+        ].forEach(act => {
+            if (act && act.activity_id) linkedActivityMap.set(act.activity_id, act);
+        });
+
+        // Deduplicate cross-entity mentioned activities (only those NOT already linked to this customer)
+        const mentionedActivityMap = new Map();
+        (mentionedActivitiesRaw || []).forEach(act => {
+            if (!act || !act.activity_id || linkedActivityMap.has(act.activity_id)) return;
+            const matches = findCustomerMentionsInText(act.description, dealIdSet, contactIdSet);
+            if (matches.length > 0) {
+                mentionedActivityMap.set(act.activity_id, { activity: act, mentions: matches });
+            }
+        });
+
+        // 3. Fetch activity_notes for all linked activities (chunked safely)
+        const linkedActivityIds = Array.from(linkedActivityMap.keys());
+        const linkedActivityNotesMap = new Map();
+        if (linkedActivityIds.length > 0) {
+            const chunkSize = 50;
+            const chunks = [];
+            for (let i = 0; i < linkedActivityIds.length; i += chunkSize) {
+                chunks.push(linkedActivityIds.slice(i, i + chunkSize));
+            }
+            await Promise.all(chunks.map(async (chunk) => {
+                try {
+                    const { data, error } = await supabaseClient
+                        .from('activity_notes')
+                        .select('*')
+                        .in('activity_id', chunk);
+                    if (!error && Array.isArray(data)) {
+                        data.forEach(an => {
+                            if (an && an.id !== undefined) linkedActivityNotesMap.set(an.id, an);
+                        });
+                    }
+                } catch (err) {
+                    console.warn('Could not fetch activity_notes:', err);
+                }
+            }));
+        }
+
+        if (container.dataset.loadToken !== loadToken) return;
+
+        // Deduplicate cross-entity mentioned activity_notes (not already in linkedActivityNotesMap)
+        const mentionedActivityNotesMap = new Map();
+        const missingParentActivityIds = new Set();
+        (mentionedActivityNotesRaw || []).forEach(an => {
+            if (!an || an.id === undefined || linkedActivityNotesMap.has(an.id)) return;
+            const matches = findCustomerMentionsInText(an.content, dealIdSet, contactIdSet);
+            if (matches.length > 0) {
+                mentionedActivityNotesMap.set(an.id, { note: an, mentions: matches });
+                if (an.activity_id && !linkedActivityMap.has(an.activity_id) && !mentionedActivityMap.has(an.activity_id)) {
+                    missingParentActivityIds.add(an.activity_id);
+                }
+            }
+        });
+
+        // Fetch any missing parent activities for mentioned activity_notes
+        const extraParentActivityMap = new Map();
+        if (missingParentActivityIds.size > 0) {
+            try {
+                const { data: extraParents } = await supabaseClient
+                    .from('activities')
+                    .select('*')
+                    .in('activity_id', Array.from(missingParentActivityIds));
+                (extraParents || []).forEach(a => extraParentActivityMap.set(a.activity_id, a));
+            } catch (err) {
+                console.warn('Could not fetch parent activities for mentioned notes:', err);
+            }
+        }
+
+        // Resolve customer names for cross-entity mentions (from cache + fallback query)
+        const customerNameMap = new Map();
+        (typeof customers !== 'undefined' && Array.isArray(customers) ? customers : []).forEach(c => {
+            if (c && c.customer_id) customerNameMap.set(c.customer_id, c.business_name);
+        });
+        if (customerRecord) {
+            customerNameMap.set(customerRecord.customer_id, customerRecord.business_name);
+        }
+
+        const otherCustomerIds = new Set();
+        mentionedActivityMap.forEach(({ activity }) => {
+            if (activity.customer_id && !customerNameMap.has(activity.customer_id)) otherCustomerIds.add(activity.customer_id);
+        });
+        extraParentActivityMap.forEach(act => {
+            if (act.customer_id && !customerNameMap.has(act.customer_id)) otherCustomerIds.add(act.customer_id);
+        });
+        (mentionedContactsRaw || []).forEach(c => {
+            if (c.customer_id && !customerNameMap.has(c.customer_id)) otherCustomerIds.add(c.customer_id);
+        });
+        (mentionedDealsRaw || []).forEach(d => {
+            if (d.customer_id && !customerNameMap.has(d.customer_id)) otherCustomerIds.add(d.customer_id);
+        });
+
+        if (otherCustomerIds.size > 0) {
+            try {
+                const { data: extraCustomers } = await supabaseClient
+                    .from('customers')
+                    .select('customer_id, business_name')
+                    .in('customer_id', Array.from(otherCustomerIds));
+                (extraCustomers || []).forEach(c => customerNameMap.set(c.customer_id, c.business_name));
+            } catch (err) {
+                console.warn('Could not fetch referenced customer names:', err);
+            }
+        }
+
+        if (container.dataset.loadToken !== loadToken) return;
+
+        // 4. Build unified timeline items
+        const timelineItems = [];
+        const safeCustomerIdAttr = escapeHtml(String(customerId));
+
+        const resolveContactById = (cid) => {
+            if (!cid) return null;
+            if (contactMap.has(cid)) return contactMap.get(cid);
+            if (typeof contacts !== 'undefined' && Array.isArray(contacts)) {
+                return contacts.find(c => c.contact_id === cid) || null;
+            }
+            return null;
+        };
+
+        // 4a. Linked activities & customer notes
+        linkedActivityMap.forEach(activity => {
+            const type = activity.activity_type || 'כללי';
+            const isCustomerNote = type === 'הערה';
+            const parsedCreated = parseCustomerHistoryDate(activity.created_at);
+            const activityDateObj = activity.activity_date ? parseCustomerHistoryDate(activity.activity_date).date : null;
+            const completedAtObj = activity.completed_at ? parseCustomerHistoryDate(activity.completed_at).date : null;
+            const editedAtObj = activity.edited_at ? parseCustomerHistoryDate(activity.edited_at).date : null;
+
+            const linkedContact = resolveContactById(activity.contact_id);
+            const linkedDeal = activity.deal_id ? dealMap.get(activity.deal_id) : null;
+
+            timelineItems.push({
+                id: `act:${activity.activity_id}`,
+                category: isCustomerNote ? 'customer_note' : 'activity',
+                sourceLabel: isCustomerNote ? 'הערת לקוח' : `פעילות • ${type}`,
+                icon: getCustomerHistoryActivityIcon(type),
+                content: activity.description || '-',
+                date: parsedCreated.date,
+                sortTimestamp: parsedCreated.timestamp,
+                hasExactDate: parsedCreated.hasExactDate,
+                author: activity.created_by || 'מערכת',
+                assignedTo: activity.assigned_to || null,
+                completed: !isCustomerNote && !!activity.completed,
+                showStatus: !isCustomerNote,
+                activityId: activity.activity_id,
+                contactChip: linkedContact ? {
+                    contactId: linkedContact.contact_id,
+                    name: linkedContact.contact_name,
+                    role: linkedContact.role
+                } : null,
+                dealChip: activity.deal_id ? {
+                    dealId: activity.deal_id,
+                    label: getCustomerHistoryDealLabel(linkedDeal)
+                } : null,
+                activityDateText: (!isCustomerNote && activityDateObj) ? formatCustomerHistoryDate(activityDateObj, true) : null,
+                completedAtText: (!isCustomerNote && activity.completed && completedAtObj) ? formatCustomerHistoryDate(completedAtObj, true) : null,
+                editedInfoText: editedAtObj ? `נערך ב-${formatCustomerHistoryDate(editedAtObj, true)}${activity.edited_by ? ` ע"י ${activity.edited_by}` : ''}` : null
+            });
+        });
+
+        // 4b. Activity notes (separate timeline items by their created_at timestamp)
+        linkedActivityNotesMap.forEach(note => {
+            const parentAct = linkedActivityMap.get(note.activity_id);
+            const parsedCreated = parseCustomerHistoryDate(note.created_at);
+            const completedAtObj = note.completed_at ? parseCustomerHistoryDate(note.completed_at).date : null;
+            const parentType = parentAct?.activity_type || 'פעילות';
+            const parentContact = resolveContactById(parentAct?.contact_id);
+            const parentDeal = parentAct?.deal_id ? dealMap.get(parentAct.deal_id) : null;
+
+            timelineItems.push({
+                id: `actnote:${note.id}`,
+                category: 'activity_note',
+                sourceLabel: 'הערה בפעילות',
+                icon: APP_ICONS.NOTE,
+                content: note.content || '-',
+                date: parsedCreated.date,
+                sortTimestamp: parsedCreated.timestamp,
+                hasExactDate: parsedCreated.hasExactDate,
+                author: note.created_by || 'מערכת',
+                completed: !!note.completed,
+                showStatus: !!note.completed,
+                activityId: note.activity_id,
+                activityNoteId: note.id,
+                parentActivityChip: {
+                    activityId: note.activity_id,
+                    type: parentType,
+                    icon: getCustomerHistoryActivityIcon(parentType),
+                    snippet: truncateHistorySnippet(parentAct?.description || '', 50)
+                },
+                contactChip: parentContact ? {
+                    contactId: parentContact.contact_id,
+                    name: parentContact.contact_name,
+                    role: parentContact.role
+                } : null,
+                dealChip: parentAct?.deal_id ? {
+                    dealId: parentAct.deal_id,
+                    label: getCustomerHistoryDealLabel(parentDeal)
+                } : null,
+                completedAtText: (note.completed && completedAtObj) ? formatCustomerHistoryDate(completedAtObj, true) : null
+            });
+        });
+
+        // 4c. Contact notes (from all contacts linked to this customer)
+        customerContacts.forEach(contact => {
+            const parsedNotes = parseContactNotesForHistory(contact.notes);
+            parsedNotes.forEach((entry, idx) => {
+                const parsedDate = parseCustomerHistoryDate(entry.timestamp, contact.updated_at || contact.created_at);
+                timelineItems.push({
+                    id: `cnote:${contact.contact_id}:${idx}`,
+                    category: 'contact_note',
+                    sourceLabel: 'הערת איש קשר',
+                    icon: APP_ICONS.CONTACT,
+                    content: entry.content,
+                    date: parsedDate.date,
+                    sortTimestamp: parsedDate.timestamp,
+                    hasExactDate: parsedDate.hasExactDate,
+                    author: entry.author || '-',
+                    contactId: contact.contact_id,
+                    contactChip: {
+                        contactId: contact.contact_id,
+                        name: contact.contact_name,
+                        role: contact.role
+                    }
+                });
+            });
+        });
+
+        // 4d. Deal general notes (deals.notes only — deal_items.notes intentionally excluded)
+        customerDeals.forEach(deal => {
+            if (!deal.notes || !String(deal.notes).trim()) return;
+            const parsedDate = parseCustomerHistoryDate(deal.created_at || deal.updated_at);
+            const dealContact = deal.contact_id ? contactMap.get(deal.contact_id) : null;
+            timelineItems.push({
+                id: `dnote:${deal.deal_id}`,
+                category: 'deal_note',
+                sourceLabel: 'הערת עסקה',
+                icon: APP_ICONS.BRIEFCASE,
+                content: deal.notes.trim(),
+                date: parsedDate.date,
+                sortTimestamp: parsedDate.timestamp,
+                hasExactDate: parsedDate.hasExactDate,
+                author: deal.created_by || 'מערכת',
+                dealId: deal.deal_id,
+                dealChip: {
+                    dealId: deal.deal_id,
+                    label: getCustomerHistoryDealLabel(deal)
+                },
+                contactChip: dealContact ? {
+                    contactId: dealContact.contact_id,
+                    name: dealContact.contact_name,
+                    role: dealContact.role
+                } : null
+            });
+        });
+
+        // 4e. Sticky Notes & Checklists (from Supabase notes table + unsynced localStorage notes)
+        const stickyNoteMap = new Map();
+        [...(customerNotesData || []), ...(dealNotesData || [])].forEach(n => {
+            if (n && n.note_id) stickyNoteMap.set(n.note_id, n);
+        });
+        try {
+            const localNotesRaw = localStorage.getItem('crm_notes');
+            const localNotes = localNotesRaw ? JSON.parse(localNotesRaw) : [];
+            localNotes.forEach(n => {
+                if (!n || !n.note_id || stickyNoteMap.has(n.note_id)) return;
+                if (n.customer_id === customerId || (n.deal_id && dealMap.has(n.deal_id))) {
+                    stickyNoteMap.set(n.note_id, n);
+                }
+            });
+        } catch (err) {
+            console.warn('Could not read local notes for customer history:', err);
+        }
+
+        stickyNoteMap.forEach(note => {
+            const parsedDate = parseCustomerHistoryDate(note.created_at || note.updated_at);
+            const linkedDeal = note.deal_id ? dealMap.get(note.deal_id) : null;
+            const isList = note.is_list === true;
+            timelineItems.push({
+                id: `snote:${note.note_id}`,
+                category: 'sticky_note',
+                sourceLabel: `${note.is_pinned ? '📌 ' : ''}${isList ? 'רשימת משימות' : 'פתק'}`,
+                icon: APP_ICONS.NOTE,
+                title: note.title || '',
+                content: isList ? '' : (note.content || ''),
+                checklistItems: isList && Array.isArray(note.items) ? note.items : null,
+                date: parsedDate.date,
+                sortTimestamp: parsedDate.timestamp,
+                hasExactDate: parsedDate.hasExactDate,
+                noteId: note.note_id,
+                isLocalNote: String(note.note_id).startsWith('local-'),
+                dealChip: note.deal_id ? {
+                    dealId: note.deal_id,
+                    label: getCustomerHistoryDealLabel(linkedDeal)
+                } : null
+            });
+        });
+
+        // 4f. Cross-entity @Mentions (other activities, activity_notes, contacts, deals, customers)
+        const mentionIcon = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"></circle><path d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-3.92 7.94"></path></svg>';
+
+        mentionedActivityMap.forEach(({ activity }) => {
+            const parsedDate = parseCustomerHistoryDate(activity.created_at);
+            const otherCustName = activity.customer_id ? (customerNameMap.get(activity.customer_id) || 'לקוח אחר') : 'פעילות כללית';
+            const actType = activity.activity_type || 'פעילות';
+            const openCmd = `openActivityFromCustomerHistory('${escapeHtml(String(activity.activity_id))}', '${safeCustomerIdAttr}')`;
+            timelineItems.push({
+                id: `mact:${activity.activity_id}`,
+                category: 'mention',
+                sourceLabel: `אזכור • ${actType}`,
+                icon: mentionIcon,
+                content: activity.description || '-',
+                date: parsedDate.date,
+                sortTimestamp: parsedDate.timestamp,
+                hasExactDate: parsedDate.hasExactDate,
+                author: activity.created_by || 'מערכת',
+                completed: !!activity.completed,
+                showStatus: actType !== 'הערה',
+                openOnClick: openCmd,
+                mentionOriginChip: {
+                    label: `מתוך ${actType}`,
+                    subject: otherCustName,
+                    onClick: openCmd
+                }
+            });
+        });
+
+        mentionedActivityNotesMap.forEach(({ note }) => {
+            const parsedDate = parseCustomerHistoryDate(note.created_at);
+            const parentAct = mentionedActivityMap.get(note.activity_id)?.activity || extraParentActivityMap.get(note.activity_id) || null;
+            const otherCustName = parentAct?.customer_id ? (customerNameMap.get(parentAct.customer_id) || 'לקוח אחר') : 'פעילות אחרת';
+            const parentType = parentAct?.activity_type || 'פעילות';
+            const openCmd = note.activity_id
+                ? `openActivityFromCustomerHistory('${escapeHtml(String(note.activity_id))}', '${safeCustomerIdAttr}')`
+                : '';
+            timelineItems.push({
+                id: `mactnote:${note.id}`,
+                category: 'mention',
+                sourceLabel: 'אזכור • הערה בפעילות',
+                icon: mentionIcon,
+                content: note.content || '-',
+                date: parsedDate.date,
+                sortTimestamp: parsedDate.timestamp,
+                hasExactDate: parsedDate.hasExactDate,
+                author: note.created_by || 'מערכת',
+                completed: !!note.completed,
+                showStatus: !!note.completed,
+                openOnClick: openCmd,
+                mentionOriginChip: {
+                    label: `מתוך הערה ב${parentType}`,
+                    subject: otherCustName,
+                    onClick: openCmd
+                }
+            });
+        });
+
+        (mentionedContactsRaw || []).forEach(otherContact => {
+            if (!otherContact || contactMap.has(otherContact.contact_id)) return;
+            const entries = parseContactNotesForHistory(otherContact.notes);
+            const otherCustName = otherContact.customer_id ? customerNameMap.get(otherContact.customer_id) : null;
+            entries.forEach((entry, idx) => {
+                if (findCustomerMentionsInText(entry.content, dealIdSet, contactIdSet).length === 0) return;
+                const parsedDate = parseCustomerHistoryDate(entry.timestamp, otherContact.updated_at || otherContact.created_at);
+                const openCmd = `openContactFromCustomerHistory('${escapeHtml(String(otherContact.contact_id))}', '${safeCustomerIdAttr}')`;
+                timelineItems.push({
+                    id: `mcnote:${otherContact.contact_id}:${idx}`,
+                    category: 'mention',
+                    sourceLabel: 'אזכור • הערת איש קשר',
+                    icon: mentionIcon,
+                    content: entry.content,
+                    date: parsedDate.date,
+                    sortTimestamp: parsedDate.timestamp,
+                    hasExactDate: parsedDate.hasExactDate,
+                    author: entry.author || '-',
+                    openOnClick: openCmd,
+                    mentionOriginChip: {
+                        label: 'איש קשר',
+                        subject: otherCustName ? `${otherContact.contact_name} (${otherCustName})` : otherContact.contact_name,
+                        onClick: openCmd
+                    }
+                });
+            });
+        });
+
+        (mentionedDealsRaw || []).forEach(otherDeal => {
+            if (!otherDeal || dealMap.has(otherDeal.deal_id)) return;
+            if (findCustomerMentionsInText(otherDeal.notes, dealIdSet, contactIdSet).length === 0) return;
+            const parsedDate = parseCustomerHistoryDate(otherDeal.created_at);
+            const otherCustName = otherDeal.customer_id ? (customerNameMap.get(otherDeal.customer_id) || 'לקוח אחר') : 'עסקה';
+            const openCmd = `openDealFromCustomerHistory('${escapeHtml(String(otherDeal.deal_id))}', '${safeCustomerIdAttr}')`;
+            timelineItems.push({
+                id: `mdnote:${otherDeal.deal_id}`,
+                category: 'mention',
+                sourceLabel: 'אזכור • הערת עסקה',
+                icon: mentionIcon,
+                content: otherDeal.notes,
+                date: parsedDate.date,
+                sortTimestamp: parsedDate.timestamp,
+                hasExactDate: parsedDate.hasExactDate,
+                author: otherDeal.created_by || 'מערכת',
+                openOnClick: openCmd,
+                mentionOriginChip: {
+                    label: 'עסקה של',
+                    subject: otherCustName,
+                    onClick: openCmd
+                }
+            });
+        });
+
+        (mentionedCustomersRaw || []).forEach(otherCust => {
+            if (!otherCust || otherCust.customer_id === customerId) return;
+            const { text: cleanNotes } = extractExtendedData(otherCust.notes || '');
+            if (!cleanNotes || findCustomerMentionsInText(cleanNotes, dealIdSet, contactIdSet).length === 0) return;
+            const parsedDate = parseCustomerHistoryDate(otherCust.updated_at || otherCust.created_at);
+            const openCmd = `openCustomerFromCustomerHistory('${escapeHtml(String(otherCust.customer_id))}')`;
+            timelineItems.push({
+                id: `mcustnote:${otherCust.customer_id}`,
+                category: 'mention',
+                sourceLabel: 'אזכור • הערת לקוח',
+                icon: mentionIcon,
+                content: cleanNotes,
+                date: parsedDate.date,
+                sortTimestamp: parsedDate.timestamp,
+                hasExactDate: parsedDate.hasExactDate,
+                openOnClick: openCmd,
+                mentionOriginChip: {
+                    label: 'לקוח',
+                    subject: otherCust.business_name || 'לקוח אחר',
+                    onClick: openCmd
+                }
+            });
+        });
+
+        // 5. Sort newest first (items with exact timestamps first when timestamps tie)
+        timelineItems.sort((a, b) => {
+            if (b.sortTimestamp !== a.sortTimestamp) {
+                return b.sortTimestamp - a.sortTimestamp;
+            }
+            if (a.hasExactDate !== b.hasExactDate) {
+                return a.hasExactDate ? -1 : 1;
+            }
+            return String(b.id).localeCompare(String(a.id));
+        });
+
+        // Compute per-category counts
+        const counts = {};
+        timelineItems.forEach(item => {
+            counts[item.category] = (counts[item.category] || 0) + 1;
+        });
+
+        const prevState = customerHistoryState[containerId];
+        const activeFilter = (prevState && prevState.customerId === customerId)
+            ? (prevState.activeFilter || 'all')
+            : 'all';
+
+        customerHistoryState[containerId] = {
+            customerId,
+            items: timelineItems,
+            counts,
+            activeFilter
+        };
+
+        renderCustomerHistory(containerId);
+
     } catch (error) {
         console.error('Error loading customer notes history:', error);
-        container.innerHTML = '<p style="color: var(--error-color);">שגיאה בטעינת היסטוריה</p>';
+        if (container.dataset.loadToken === loadToken) {
+            container.innerHTML = '<div class="customer-history-empty" style="color: var(--error-color);">שגיאה בטעינת היסטוריה</div>';
+        }
     }
 }
 
@@ -3309,7 +4342,7 @@ async function viewCustomerDetails(customerId) {
             <!-- Notes History Section -->
             <div style="margin-top: 1.5rem; border-top: 1px solid var(--border-color); padding-top: 1rem;">
                 <h4 style="margin-bottom: 0.5rem; color: var(--text-secondary);">📜 היסטוריית הערות ופעילויות</h4>
-                <div id="view-customer-notes-history" style="background: #f8fafc; border: 1px solid var(--border-color); border-radius: 6px; padding: 1rem; max-height: 300px; overflow-y: auto;">
+                <div id="view-customer-notes-history" class="customer-history-wrapper">
                     <div class="spinner"></div>
                 </div>
             </div>
@@ -6100,6 +7133,7 @@ async function saveActivityNoteEdit(noteId, activityId, containerId) {
             loadActivityNotes(activityId, otherContainerId);
         }
 
+        refreshOpenCustomerHistory();
         
     } catch (error) {
         console.error('❌ Error saving activity note:', error);
@@ -6127,6 +7161,7 @@ async function addActivityNote() {
         input.value = '';
         await loadActivityNotes(activityId, 'activity-notes-list');
         await loadActivityNotes(activityId, 'view-activity-notes-list');
+        refreshOpenCustomerHistory();
     } catch (error) {
         console.error('❌ Error adding activity note:', error);
         showAlert('שגיאה בהוספת הערה', 'error');
@@ -6144,6 +7179,7 @@ async function addActivityNoteFromView(activityId) {
         input.value = '';
         await loadActivityNotes(activityId, 'activity-notes-list');
         await loadActivityNotes(activityId, 'view-activity-notes-list');
+        refreshOpenCustomerHistory();
     } catch (error) {
         console.error('❌ Error adding activity note from view:', error);
         showAlert('שגיאה בהוספת הערה', 'error');
@@ -6205,6 +7241,7 @@ async function deleteActivityNote(noteId, activityId) {
             // Try reload both containers if they exist
             loadActivityNotes(activityId, 'activity-notes-list');
             loadActivityNotes(activityId, 'view-activity-notes-list');
+            refreshOpenCustomerHistory();
             
         } catch (error) {
             console.error('❌ Error deleting activity note:', error);
@@ -6572,6 +7609,16 @@ function closeEditActivityModal() {
     if (modal) {
         modal.classList.remove('active');
     }
+    if (window.returnToCustomerId) {
+        const viewCustomerModal = document.getElementById('customer-details-modal');
+        if (!viewCustomerModal || !viewCustomerModal.classList.contains('active')) {
+            const customerId = window.returnToCustomerId;
+            window.returnToCustomerId = null;
+            viewCustomerDetails(customerId);
+            return true;
+        }
+    }
+    return false;
 }
 
 async function saveActivityEdit(event) {
@@ -6713,7 +7760,7 @@ async function saveActivityEdit(event) {
         const descriptiveName = `${activityType} - ${customerName}`;
         logAction('update', 'activity', activityId, descriptiveName, `עדכון פעילות: ${description}`, oldValue, newValue);
 
-        closeEditActivityModal();
+        const returnedToCustomerFromEdit = closeEditActivityModal();
 
         // If activity was marked as completed, automatically open new activity modal
         if (completedStatus) {
@@ -6752,12 +7799,14 @@ async function saveActivityEdit(event) {
              }
         }
 
-        // Reload customer details if details modal is open
-        const viewCustomerModal = document.getElementById('customer-details-modal');
-        if (viewCustomerModal && viewCustomerModal.classList.contains('active')) {
-             if (viewCustomerModal.dataset.currentCustomerId) {
-                 loadCustomerNotesHistory(viewCustomerModal.dataset.currentCustomerId, 'view-customer-notes-history');
-             }
+        // Reload customer details if details modal is open (skip if already reopened above)
+        if (!returnedToCustomerFromEdit) {
+            const viewCustomerModal = document.getElementById('customer-details-modal');
+            if (viewCustomerModal && viewCustomerModal.classList.contains('active')) {
+                 if (viewCustomerModal.dataset.currentCustomerId) {
+                     loadCustomerNotesHistory(viewCustomerModal.dataset.currentCustomerId, 'view-customer-notes-history');
+                 }
+            }
         }
         
     } catch (err) {
@@ -6964,6 +8013,7 @@ async function toggleActivityNoteCompletion(noteId, activityId, currentStatus, c
         // Refresh notes in all potential views
         loadActivityNotes(activityId, 'activity-notes-list');
         loadActivityNotes(activityId, 'view-activity-notes-list');
+        refreshOpenCustomerHistory();
         
     } catch (error) {
         console.error('❌ Error toggling note status:', error);
@@ -7141,6 +8191,8 @@ async function saveNewActivity(event) {
         if (weekTab && !weekTab.classList.contains('hidden')) {
              loadThisWeek();
         }
+
+        refreshOpenCustomerHistory();
         
     } catch (error) {
         console.error('❌ Error saving new activity:', error);
@@ -8513,23 +9565,23 @@ async function viewActivityDetails(activityId) {
         
         if (customer) {
             // Customer Link
-            customerHtml = `<span style="color: var(--primary-color); cursor: pointer; font-weight: 500; text-decoration: underline;" onclick="window.returnToActivityId = '${activity.activity_id}'; closeViewActivityModal(); viewCustomerDetails('${customer.customer_id}')"><span class="sensitive-data">${customer.business_name}</span></span>`;
+            customerHtml = `<span style="color: var(--primary-color); cursor: pointer; font-weight: 500; text-decoration: underline;" onclick="window.returnToActivityId = '${activity.activity_id}'; closeViewActivityModal(true); viewCustomerDetails('${customer.customer_id}')"><span class="sensitive-data">${customer.business_name}</span></span>`;
             
             // Contact Link
             if (linkedContact) {
                 // Use specific linked contact
-                 contactHtml = `<span style="color: var(--primary-color); cursor: pointer; font-weight: 500; text-decoration: underline;" onclick="window.returnToActivityId = '${activity.activity_id}'; closeViewActivityModal(); viewContactDetails('${linkedContact.contact_id}')"><span class="sensitive-data">${linkedContact.contact_name}</span> ${linkedContact.role ? `(${linkedContact.role})` : ''}</span>`;
+                 contactHtml = `<span style="color: var(--primary-color); cursor: pointer; font-weight: 500; text-decoration: underline;" onclick="window.returnToActivityId = '${activity.activity_id}'; closeViewActivityModal(true); viewContactDetails('${linkedContact.contact_id}')"><span class="sensitive-data">${linkedContact.contact_name}</span> ${linkedContact.role ? `(${linkedContact.role})` : ''}</span>`;
             } else if (customer.primary_contact_id) {
                 // Fallback to primary
                 const primaryName = customer.primary_contact?.contact_name || customer.contact_name || '-';
-                contactHtml = `<span style="color: var(--text-tertiary); cursor: pointer; text-decoration: underline;" title="איש קשר ראשי (לא שויך ספציפית)" onclick="window.returnToActivityId = '${activity.activity_id}'; closeViewActivityModal(); viewContactDetails('${customer.primary_contact_id}')">${primaryName !== '-' ? `<span class="sensitive-data">${primaryName}</span>` : '-'} (ראשי)</span>`;
+                contactHtml = `<span style="color: var(--text-tertiary); cursor: pointer; text-decoration: underline;" title="איש קשר ראשי (לא שויך ספציפית)" onclick="window.returnToActivityId = '${activity.activity_id}'; closeViewActivityModal(true); viewContactDetails('${customer.primary_contact_id}')">${primaryName !== '-' ? `<span class="sensitive-data">${primaryName}</span>` : '-'} (ראשי)</span>`;
             } else {
                 const cName = customer.contact_name || '-';
                 contactHtml = cName !== '-' ? `<span class="sensitive-data">${cName}</span>` : '-';
             }
         } else if (linkedContact) {
             // No customer, but has a linked contact
-            contactHtml = `<span style="color: var(--primary-color); cursor: pointer; font-weight: 500; text-decoration: underline;" onclick="window.returnToActivityId = '${activity.activity_id}'; closeViewActivityModal(); viewContactDetails('${linkedContact.contact_id}')"><span class="sensitive-data">${linkedContact.contact_name}</span> ${linkedContact.role ? `(${linkedContact.role})` : ''}</span>`;
+            contactHtml = `<span style="color: var(--primary-color); cursor: pointer; font-weight: 500; text-decoration: underline;" onclick="window.returnToActivityId = '${activity.activity_id}'; closeViewActivityModal(true); viewContactDetails('${linkedContact.contact_id}')"><span class="sensitive-data">${linkedContact.contact_name}</span> ${linkedContact.role ? `(${linkedContact.role})` : ''}</span>`;
             customerHtml = '-'; // Explicitly no customer
         }
         
@@ -8538,7 +9590,7 @@ async function viewActivityDetails(activityId) {
                 <div class="modal-header">
                     <div style="display: flex; align-items: center; gap: 10px;">
                          <h2 style="display: flex; align-items: center; gap: 10px;">${APP_ICONS.INFO} פרטי פעילות</h2>
-                         <button class="btn btn-sm btn-secondary btn-icon" onclick="closeViewActivityModal(); editActivity('${activity.activity_id}')" title="ערוך פרטים">${APP_ICONS.EDIT}</button>
+                         <button class="btn btn-sm btn-secondary btn-icon" onclick="closeViewActivityModal(true); editActivity('${activity.activity_id}')" title="ערוך פרטים">${APP_ICONS.EDIT}</button>
                     </div>
                     <button class="modal-close" onclick="closeViewActivityModal()">${APP_ICONS.X}</button>
                 </div>
@@ -8589,7 +9641,7 @@ async function viewActivityDetails(activityId) {
                     <div class="deal-card-info">
                         <span class="deal-card-label">עסקה:</span>
                         <span class="deal-card-value">
-                            <span class="deal-link clickable-text" style="color: var(--primary-color);" onclick="window.returnToActivityId = '${activity.activity_id}'; closeViewActivityModal(); viewDealDetails('${activity.deal_id}')">${APP_ICONS.BRIEFCASE} עסקה מקושרת</span>
+                            <span class="deal-link clickable-text" style="color: var(--primary-color);" onclick="window.returnToActivityId = '${activity.activity_id}'; closeViewActivityModal(true); viewDealDetails('${activity.deal_id}')">${APP_ICONS.BRIEFCASE} עסקה מקושרת</span>
                         </span>
                     </div>` : ''}
                     <div class="deal-card-info">
@@ -8649,10 +9701,15 @@ async function viewActivityDetails(activityId) {
     }
 }
 
-function closeViewActivityModal() {
+function closeViewActivityModal(skipReturn = false) {
     const modal = document.getElementById('view-activity-modal');
     if (modal) {
         modal.classList.remove('active');
+    }
+    if (!skipReturn && window.returnToCustomerId) {
+        const customerId = window.returnToCustomerId;
+        window.returnToCustomerId = null;
+        viewCustomerDetails(customerId);
     }
 }
 
@@ -9820,6 +10877,7 @@ async function toggleActivityCompletion(activityId, completed, dealId = null) {
         
         if (typeof loadActivities === 'function') loadActivities(true);
         if (typeof loadThisWeek === 'function') loadThisWeek();
+        refreshOpenCustomerHistory();
         
     } catch (error) {
         console.error('❌ Error toggling activity completion:', error);
@@ -17155,7 +18213,8 @@ document.addEventListener('keydown', (e) => {
                 'supplier-details-modal': typeof closeSupplierDetailsModal === 'function' ? closeSupplierDetailsModal : null,
                 'supplier-order-modal': typeof closeSupplierOrderModal === 'function' ? closeSupplierOrderModal : null,
                 'link-modal': typeof closeLinkModal === 'function' ? closeLinkModal : null,
-                'markdown-link-modal': typeof closeMarkdownLinkModal === 'function' ? closeMarkdownLinkModal : null
+                'markdown-link-modal': typeof closeMarkdownLinkModal === 'function' ? closeMarkdownLinkModal : null,
+                'note-modal': typeof closeNoteModal === 'function' ? closeNoteModal : null
             };
 
             const modalElement = document.getElementById(modalId);
@@ -19920,6 +20979,13 @@ async function openNoteModal(noteId = null) {
 function closeNoteModal() {
     const modal = document.getElementById('note-modal');
     if (modal) modal.classList.remove('active');
+    if (window.returnToCustomerId) {
+        const customerId = window.returnToCustomerId;
+        window.returnToCustomerId = null;
+        viewCustomerDetails(customerId);
+        return true;
+    }
+    return false;
 }
 
 function toggleNoteTypeFields() {
@@ -20112,8 +21178,11 @@ async function saveNoteForm(event) {
         }
     }
     
-    closeNoteModal();
+    const returnedToCustomer = closeNoteModal();
     displayNotes();
+    if (!returnedToCustomer) {
+        refreshOpenCustomerHistory();
+    }
 }
 
 async function deleteNote(noteId) {
@@ -20158,6 +21227,7 @@ async function deleteNote(noteId) {
     }
     
     displayNotes();
+    refreshOpenCustomerHistory();
 }
 
 async function togglePinNote(noteId, event) {
