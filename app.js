@@ -14917,12 +14917,14 @@ async function getExchangeRate(date, currency = 'USD') {
     inflightRates[key] = (async () => {
         let rate = defaultRate;
         try {
-            // Very short timeout to prevent hanging UI. If it's blocked, it should fail fast.
-            const res = await fetchWithTimeout(`https://api.frankfurter.dev/${dateStr}?from=${currency}&to=ILS`, { timeout: 1000 });
+            // Short timeout to prevent hanging UI while allowing external HTTPS latency.
+            const res = await fetchWithTimeout(`https://api.frankfurter.dev/v1/${dateStr}?base=${currency}&symbols=ILS`, { timeout: 3500 });
             if (res.ok) {
                 const json = await res.json();
-                rate = json.rates.ILS;
-                exchangeRatesCache[key] = rate;
+                if (json && json.rates && json.rates.ILS) {
+                    rate = json.rates.ILS;
+                    exchangeRatesCache[key] = rate;
+                }
             } else {
                 currencyApiFailCount++;
                 if (currencyApiFailCount > 2) currencyServiceAvailable = false;

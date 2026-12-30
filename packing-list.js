@@ -7,6 +7,9 @@ const PL_LOCAL_MAPPINGS_KEY = 'crm_packing_list_mappings_v1';
 const packingListState = {
     mode: 'receive', // 'receive' | 'order'
     file: null,
+    lastPayload: null,
+    lastFileName: '',
+    parseSessionId: 0,
     metadata: {},
     quantityCheck: null,
     amountCheck: null,
@@ -104,7 +107,10 @@ async function openPackingListModal(defaultMode = 'receive') {
     populatePackingListSupplierSelects();
     await loadPackingListMappings();
 
+    packingListState.parseSessionId++;
     packingListState.file = null;
+    packingListState.lastPayload = null;
+    packingListState.lastFileName = '';
     packingListState.metadata = {};
     packingListState.quantityCheck = null;
     packingListState.amountCheck = null;
@@ -123,12 +129,16 @@ async function openPackingListModal(defaultMode = 'receive') {
 }
 
 function closePackingListModal() {
+    packingListState.parseSessionId++;
     const modal = document.getElementById('packing-list-modal');
     if (modal) modal.classList.remove('active');
 }
 
 function resetPackingListToUpload() {
+    packingListState.parseSessionId++;
     packingListState.file = null;
+    packingListState.lastPayload = null;
+    packingListState.lastFileName = '';
     packingListState.items = [];
     packingListState.warnings = [];
     packingListState.quantityCheck = null;
@@ -246,17 +256,36 @@ function populatePackingListSupplierSelects() {
     }
 }
 
-function showPackingListUploadError(message) {
+function showPackingListUploadError(message, options = {}) {
     const el = document.getElementById('pl-upload-error');
     if (!el) return;
-    el.textContent = message;
+    el.innerHTML = '';
+
+    const msgDiv = document.createElement('div');
+    msgDiv.textContent = message;
+    el.appendChild(msgDiv);
+
+    if (options.canRetry && packingListState.lastPayload) {
+        const actionsDiv = document.createElement('div');
+        actionsDiv.style.marginTop = '0.65rem';
+        const retryBtn = document.createElement('button');
+        retryBtn.type = 'button';
+        retryBtn.className = 'btn btn-primary btn-sm pl-btn-press';
+        retryBtn.textContent = packingListState.lastFileName
+            ? `נסה שוב עם "${packingListState.lastFileName}"`
+            : 'נסה שוב';
+        retryBtn.onclick = () => retryLastPackingListParse();
+        actionsDiv.appendChild(retryBtn);
+        el.appendChild(actionsDiv);
+    }
+
     el.classList.remove('hidden');
 }
 
 function hidePackingListUploadError() {
     const el = document.getElementById('pl-upload-error');
     if (!el) return;
-    el.textContent = '';
+    el.innerHTML = '';
     el.classList.add('hidden');
 }
 
@@ -530,9 +559,132 @@ async function extractExcelAsStructuredText(file) {
     }
 }
 
+function isTransientPackingListNetworkError(err) {
+    if (!err) return false;
+    if (err.name === 'TypeError') return true;
+    const msg = String(err.message || err);
+    return /failed to fetch|load failed|networkerror|network_io_suspended|network/i.test(msg);
+}
+
+function waitForActiveTabAndNetwork() {
+    return new Promise((resolve) => {
+        const isReady = () => document.visibilityState === 'visible' && navigator.onLine !== false;
+        if (isReady()) {
+            setTimeout(resolve, 700);
+            return;
+        }
+        const check = () => {
+            if (isReady()) {
+                document.removeEventListener('visibilitychange', check);
+                window.removeEventListener('online', check);
+                setTimeout(resolve, 700);
+            }
+        };
+        document.addEventListener('visibilitychange', check);
+        window.addEventListener('online', check);
+    });
+}
+
+async function sendPackingListParseRequest(payload, fileName) {
+    const sessionId = ++packingListState.parseSessionId;
+    const DEFAULT_LOADING_SUBTITLE = 'מאחד קרטונים זהים, מפצל קרטונים מעורבים, מזהה צבעים ומתאים לקטלוג המוצרים שלך (מומלץ להשאיר את הלשונית פתוחה)';
+    const loadingTitle = document.getElementById('pl-loading-title');
+    const loadingSubtitle = document.getElementById('pl-loading-subtitle');
+
+    if (loadingTitle) loadingTitle.textContent = `מפענח את "${fileName}"...`;
+    if (loadingSubtitle) loadingSubtitle.textContent = DEFAULT_LOADING_SUBTITLE;
+    showPackingListStep('loading');
+
+    const serializedBody = JSON.stringify(payload);
+    const MAX_ATTEMPTS = 3;
+
+    for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+        if (sessionId !== packingListState.parseSessionId) return;
+        try {
+            const response = await fetch('/api/parse-packing-list', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: serializedBody
+            });
+
+            if (sessionId !== packingListState.parseSessionId) return;
+
+            const result = await response.json().catch(() => ({}));
+
+            if (!response.ok || !result.success) {
+                if (result.code === 'MISSING_API_KEY') {
+                    const err = new Error(
+                        'מפתח Gemini API עדיין לא הוגדר בשרת.\n' +
+                        'כדי להפעיל את הפענוח האוטומטי:\n' +
+                        '1. צור מפתח חינמי ב-Google AI Studio (aistudio.google.com/apikey)\n' +
+                        '2. הוסף ב-Vercel → Settings → Environment Variables משתנה בשם GEMINI_API_KEY ובצע Redeploy.'
+                    );
+                    err.canRetry = false;
+                    throw err;
+                }
+
+                // Auto-retry transient server overload / gateway timeout
+                if ([502, 503, 504].includes(response.status) && attempt < MAX_ATTEMPTS) {
+                    if (loadingSubtitle) {
+                        loadingSubtitle.textContent = `השרת עמוס זמנית (${response.status}) — מנסה שוב אוטומטית (ניסיון ${attempt + 1} מתוך ${MAX_ATTEMPTS})...`;
+                    }
+                    await new Promise(r => setTimeout(r, 1800));
+                    continue;
+                }
+
+                const err = new Error(result.message || `שגיאה בפענוח הקובץ (קוד ${response.status})`);
+                err.canRetry = response.status >= 500 || response.status === 429;
+                throw err;
+            }
+
+            if (sessionId !== packingListState.parseSessionId) return;
+            populatePackingListReview(result.data);
+            showPackingListStep('review');
+            return;
+        } catch (err) {
+            if (sessionId !== packingListState.parseSessionId) return;
+            if (isTransientPackingListNetworkError(err)) {
+                if (attempt < MAX_ATTEMPTS) {
+                    console.warn(`⚠️ Packing list fetch interrupted (attempt ${attempt}/${MAX_ATTEMPTS}), waiting to retry:`, err);
+                    if (loadingSubtitle) {
+                        loadingSubtitle.textContent = 'החיבור הושהה זמנית (מעבר לשונית, נעילת מסך או ניתוק רשת) — ממתין לחזרת החיבור ומנסה שוב אוטומטית...';
+                    }
+                    await waitForActiveTabAndNetwork();
+                    if (sessionId !== packingListState.parseSessionId) return;
+                    if (loadingSubtitle) {
+                        loadingSubtitle.textContent = `מחדש פענוח עבור "${fileName}" (ניסיון ${attempt + 1} מתוך ${MAX_ATTEMPTS})...`;
+                    }
+                    continue;
+                }
+                const friendlyErr = new Error(
+                    'החיבור לשרת נקטע בזמן הפענוח (לרוב עקב מעבר לשונית, נעילת מסך או ניתוק רשת רגעי).\n' +
+                    'השאר את הלשונית פתוחה ונסה שוב.'
+                );
+                friendlyErr.canRetry = true;
+                throw friendlyErr;
+            }
+            throw err;
+        }
+    }
+}
+
+async function retryLastPackingListParse() {
+    if (!packingListState.lastPayload) return;
+    hidePackingListUploadError();
+    try {
+        await sendPackingListParseRequest(packingListState.lastPayload, packingListState.lastFileName || 'packing-list');
+    } catch (err) {
+        console.error('❌ Packing list retry failed:', err);
+        showPackingListStep('upload');
+        showPackingListUploadError(err.message || 'אירעה שגיאה בפענוח הקובץ. נסה שוב.', { canRetry: err.canRetry !== false });
+    }
+}
+
 async function processPackingListFile(file, sourceInput = null) {
     hidePackingListUploadError();
     packingListState.file = file;
+    packingListState.lastPayload = null;
+    packingListState.lastFileName = file.name;
 
     const ext = (file.name.split('.').pop() || '').toLowerCase();
     const mime = (file.type || '').toLowerCase();
@@ -555,7 +707,7 @@ async function processPackingListFile(file, sourceInput = null) {
     }
 
     const loadingTitle = document.getElementById('pl-loading-title');
-    if (loadingTitle) loadingTitle.textContent = `מפענח את "${file.name}"...`;
+    if (loadingTitle) loadingTitle.textContent = `קורא את "${file.name}"...`;
     showPackingListStep('loading');
 
     try {
@@ -583,32 +735,14 @@ async function processPackingListFile(file, sourceInput = null) {
             payload.mimeType = 'application/pdf';
         }
 
-        const response = await fetch('/api/parse-packing-list', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(payload)
-        });
+        packingListState.lastPayload = payload;
+        packingListState.lastFileName = file.name;
 
-        const result = await response.json().catch(() => ({}));
-
-        if (!response.ok || !result.success) {
-            if (result.code === 'MISSING_API_KEY') {
-                throw new Error(
-                    'מפתח Gemini API עדיין לא הוגדר בשרת.\n' +
-                    'כדי להפעיל את הפענוח האוטומטי:\n' +
-                    '1. צור מפתח חינמי ב-Google AI Studio (aistudio.google.com/apikey)\n' +
-                    '2. הוסף ב-Vercel → Settings → Environment Variables משתנה בשם GEMINI_API_KEY ובצע Redeploy.'
-                );
-            }
-            throw new Error(result.message || `שגיאה בפענוח הקובץ (קוד ${response.status})`);
-        }
-
-        populatePackingListReview(result.data);
-        showPackingListStep('review');
+        await sendPackingListParseRequest(payload, file.name);
     } catch (err) {
         console.error('❌ Packing list parse failed:', err);
         showPackingListStep('upload');
-        showPackingListUploadError(err.message || 'אירעה שגיאה בפענוח הקובץ. נסה שוב.');
+        showPackingListUploadError(err.message || 'אירעה שגיאה בפענוח הקובץ. נסה שוב.', { canRetry: Boolean(err.canRetry && packingListState.lastPayload) });
     } finally {
         if (sourceInput) sourceInput.value = '';
     }

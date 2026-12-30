@@ -3,6 +3,10 @@
 // split mixed cartons, consolidate duplicate carton rows, detect colors from photos/text,
 // and suggest matches against the CRM product catalog.
 
+export const config = {
+  maxDuration: 60
+};
+
 const ALLOWED_BINARY_MIMES = new Set([
   'application/pdf',
   'image/png',
@@ -163,11 +167,20 @@ async function callGemini({ apiKey, model, parts }) {
     }
   };
 
-  const response = await fetch(endpoint, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload)
-  });
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 45000);
+
+  let response;
+  try {
+    response = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      signal: controller.signal
+    });
+  } finally {
+    clearTimeout(timeoutId);
+  }
 
   const rawText = await response.text();
   let parsed = null;
