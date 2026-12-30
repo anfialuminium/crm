@@ -2561,8 +2561,8 @@
                     </div>
 
                     <!-- Drag & Drop Upload Zone -->
+                    <input type="file" id="pl-file-input" accept=".pdf,.xlsx,.xls,.csv,.png,.jpg,.jpeg,.webp" style="display: none;" onchange="handlePackingListFileSelect(event)">
                     <div id="pl-dropzone" class="pl-dropzone" onclick="document.getElementById('pl-file-input').click()" role="button" tabindex="0">
-                        <input type="file" id="pl-file-input" accept=".pdf,.xlsx,.xls,.csv,.png,.jpg,.jpeg,.webp" style="display: none;" onchange="handlePackingListFileSelect(event)">
                         <div class="pl-dropzone-icon">
                             <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
                                 <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
@@ -2707,6 +2707,6 @@
     </div>
 
     <script src="app.js?v=2.12"></script>
-    <script src="packing-list.js?v=1.0"></script>
+    <script src="packing-list.js?v=1.1"></script>
 </body>
 </html>

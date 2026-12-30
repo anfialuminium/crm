@@ -57,6 +57,14 @@ function initPackingListDropzone() {
     });
 
     dropzone.addEventListener('drop', (e) => {
+        const items = e.dataTransfer?.items;
+        if (items && items.length > 0 && typeof items[0].webkitGetAsEntry === 'function') {
+            const entry = items[0].webkitGetAsEntry();
+            if (entry && entry.isDirectory) {
+                showPackingListUploadError('לא ניתן להעלות תיקייה או חבילת קובץ (כמו קובץ Numbers). יש לבחור קובץ PDF, Excel (.xlsx/.xls) או תמונה.');
+                return;
+            }
+        }
         const files = e.dataTransfer?.files;
         if (files && files.length > 0) {
             processPackingListFile(files[0]);
@@ -252,6 +260,10 @@ function writeLocalPackingMappings(mappings) {
 
 async function loadPackingListMappings() {
     const localList = readLocalPackingMappings();
+    if (!packingListState.supabaseMappingsAvailable) {
+        packingListState.savedMappings = localList;
+        return;
+    }
     try {
         const { data, error } = await supabaseClient
             .from('supplier_packing_mappings')
@@ -272,6 +284,7 @@ async function loadPackingListMappings() {
         packingListState.savedMappings = Array.isArray(data) ? data : [];
     } catch (e) {
         console.warn('⚠️ Falling back to local packing list mappings:', e);
+        packingListState.supabaseMappingsAvailable = false;
         packingListState.savedMappings = localList;
     }
 }
@@ -354,23 +367,76 @@ async function savePackingListMappings(rowsToRemember, supplierId, shipperName) 
 // ============================================
 
 function handlePackingListFileSelect(event) {
-    const file = event.target?.files?.[0];
+    const input = event.target;
+    const file = input?.files?.[0];
     if (!file) return;
-    event.target.value = '';
-    processPackingListFile(file);
+    // Do NOT clear input.value before reading — clearing synchronously can invalidate the File handle in Chrome/Safari on macOS
+    processPackingListFile(file, input);
 }
 
-function readFileAsBase64(file) {
-    return new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => {
-            const result = String(reader.result || '');
-            const commaIdx = result.indexOf(',');
-            resolve(commaIdx >= 0 ? result.slice(commaIdx + 1) : result);
-        };
-        reader.onerror = () => reject(new Error('שגיאה בקריאת הקובץ מהמכשיר'));
-        reader.readAsDataURL(file);
+function formatFileReadError(err, file) {
+    const errName = err?.name || '';
+    const errMsg = err?.message || String(err || '');
+    console.error('File read diagnostic:', {
+        fileName: file?.name,
+        fileType: file?.type,
+        fileSize: file?.size,
+        errName,
+        errMsg
     });
+
+    if (errName === 'NotReadableError' || /could not be read|permission/i.test(errMsg)) {
+        return (
+            `הדפדפן לא הצליח לקרוא את הקובץ "${file?.name || ''}" (${errName || 'NotReadableError'}).\n` +
+            'סיבות נפוצות ב-Mac:\n' +
+            '• הקובץ פתוח או נעול כרגע ב-Excel / Numbers — שמור וסגור אותו ונסה שוב.\n' +
+            '• הקובץ נמצא ב-iCloud / Google Drive וטרם ירד מקומית, או נגרר מאפליקציה (WhatsApp / מייל) — שמור אותו בתיקיית הורדות ובחר אותו בלחיצה.'
+        );
+    }
+    return `שגיאה בקריאת הקובץ "${file?.name || ''}": ${errMsg || errName || 'שגיאה לא ידועה'}`;
+}
+
+async function readFileAsArrayBuffer(file) {
+    if (file.size === 0) {
+        throw new Error(`הקובץ "${file.name}" ריק (0 bytes) או עדיין לא ירד מקומית מהענן.`);
+    }
+
+    if (typeof file.arrayBuffer === 'function') {
+        try {
+            return await file.arrayBuffer();
+        } catch (primaryErr) {
+            console.warn('file.arrayBuffer() failed, falling back to FileReader:', primaryErr);
+            // Fall through to FileReader fallback
+            return await new Promise((resolve, reject) => {
+                const reader = new FileReader();
+                reader.onload = (e) => resolve(e.target.result);
+                reader.onerror = () => reject(new Error(formatFileReadError(reader.error || primaryErr, file)));
+                reader.readAsArrayBuffer(file);
+            });
+        }
+    }
+
+    return await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = (e) => resolve(e.target.result);
+        reader.onerror = () => reject(new Error(formatFileReadError(reader.error, file)));
+        reader.readAsArrayBuffer(file);
+    });
+}
+
+function arrayBufferToBase64(buffer) {
+    const bytes = new Uint8Array(buffer);
+    const chunkSize = 0x8000;
+    const parts = [];
+    for (let i = 0; i < bytes.length; i += chunkSize) {
+        parts.push(String.fromCharCode.apply(null, bytes.subarray(i, i + chunkSize)));
+    }
+    return btoa(parts.join(''));
+}
+
+async function readFileAsBase64(file) {
+    const buffer = await readFileAsArrayBuffer(file);
+    return arrayBufferToBase64(buffer);
 }
 
 function compressImageIfNeeded(file, maxWidth = 2200, quality = 0.88) {
@@ -412,42 +478,35 @@ function compressImageIfNeeded(file, maxWidth = 2200, quality = 0.88) {
     });
 }
 
-function extractExcelAsStructuredText(file) {
-    return new Promise((resolve, reject) => {
-        if (typeof XLSX === 'undefined') {
-            reject(new Error('ספריית קריאת Excel לא נטענה. רענן את הדף ונסה שוב.'));
-            return;
-        }
-        const reader = new FileReader();
-        reader.onload = (e) => {
-            try {
-                const data = new Uint8Array(e.target.result);
-                const workbook = XLSX.read(data, { type: 'array' });
-                const chunks = [];
-                workbook.SheetNames.forEach(sheetName => {
-                    const sheet = workbook.Sheets[sheetName];
-                    if (!sheet) return;
-                    const csv = XLSX.utils.sheet_to_csv(sheet, { blankrows: false });
-                    if (csv && csv.trim()) {
-                        chunks.push(`=== SHEET: ${sheetName} ===\n${csv.trim()}`);
-                    }
-                });
-                const combined = chunks.join('\n\n');
-                if (!combined.trim()) {
-                    reject(new Error('קובץ ה-Excel נראה ריק או ללא נתונים קריאים.'));
-                    return;
-                }
-                resolve(combined);
-            } catch (err) {
-                reject(new Error('שגיאה בקריאת קובץ Excel: ' + (err.message || err)));
+async function extractExcelAsStructuredText(file) {
+    if (typeof XLSX === 'undefined') {
+        throw new Error('ספריית קריאת Excel לא נטענה. רענן את הדף ונסה שוב.');
+    }
+    const arrayBuffer = await readFileAsArrayBuffer(file);
+    try {
+        const data = new Uint8Array(arrayBuffer);
+        const workbook = XLSX.read(data, { type: 'array' });
+        const chunks = [];
+        workbook.SheetNames.forEach(sheetName => {
+            const sheet = workbook.Sheets[sheetName];
+            if (!sheet) return;
+            const csv = XLSX.utils.sheet_to_csv(sheet, { blankrows: false });
+            if (csv && csv.trim()) {
+                chunks.push(`=== SHEET: ${sheetName} ===\n${csv.trim()}`);
             }
-        };
-        reader.onerror = () => reject(new Error('שגיאה בקריאת קובץ Excel'));
-        reader.readAsArrayBuffer(file);
-    });
+        });
+        const combined = chunks.join('\n\n');
+        if (!combined.trim()) {
+            throw new Error('קובץ ה-Excel נראה ריק או ללא נתונים קריאים.');
+        }
+        return combined;
+    } catch (err) {
+        if (String(err?.message || '').startsWith('קובץ ה-Excel')) throw err;
+        throw new Error('שגיאה בפענוח קובץ Excel: ' + (err?.message || err));
+    }
 }
 
-async function processPackingListFile(file) {
+async function processPackingListFile(file, sourceInput = null) {
     hidePackingListUploadError();
     packingListState.file = file;
 
@@ -460,11 +519,13 @@ async function processPackingListFile(file) {
     const isImage = ['png', 'jpg', 'jpeg', 'webp'].includes(ext) || mime.startsWith('image/');
 
     if (!isExcel && !isPdf && !isImage) {
+        if (sourceInput) sourceInput.value = '';
         showPackingListUploadError('פורמט קובץ לא נתמך. ניתן להעלות קבצי PDF, Excel (.xlsx, .xls, .csv) או תמונה (PNG/JPG/WEBP).');
         return;
     }
 
     if (isPdf && file.size > 3.3 * 1024 * 1024) {
+        if (sourceInput) sourceInput.value = '';
         showPackingListUploadError('קובץ ה-PDF גדול מ-3.3MB. מומלץ לשמור גרסה דחוסה יותר או להעלות כ-Excel / תמונת עמוד.');
         return;
     }
@@ -524,6 +585,8 @@ async function processPackingListFile(file) {
         console.error('❌ Packing list parse failed:', err);
         showPackingListStep('upload');
         showPackingListUploadError(err.message || 'אירעה שגיאה בפענוח הקובץ. נסה שוב.');
+    } finally {
+        if (sourceInput) sourceInput.value = '';
     }
 }
 
