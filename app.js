@@ -16471,6 +16471,9 @@ async function saveSupplierOrder(event) {
         if (typeof loadInventory === 'function' && inventoryData && inventoryData.length > 0) {
             loadInventory();
         }
+        if (typeof reloadInventorySyncOrders === 'function' && document.getElementById('inventory-sync-modal')?.classList.contains('active')) {
+            reloadInventorySyncOrders();
+        }
         
     } catch (e) {
         console.error(e);
@@ -18230,7 +18233,8 @@ document.addEventListener('keydown', (e) => {
                 'supplier-order-modal': typeof closeSupplierOrderModal === 'function' ? closeSupplierOrderModal : null,
                 'link-modal': typeof closeLinkModal === 'function' ? closeLinkModal : null,
                 'markdown-link-modal': typeof closeMarkdownLinkModal === 'function' ? closeMarkdownLinkModal : null,
-                'note-modal': typeof closeNoteModal === 'function' ? closeNoteModal : null
+                'note-modal': typeof closeNoteModal === 'function' ? closeNoteModal : null,
+                'inventory-sync-modal': typeof closeInventorySyncModal === 'function' ? closeInventorySyncModal : null
             };
 
             const modalElement = document.getElementById(modalId);
@@ -19002,7 +19006,7 @@ async function loadInventory() {
                 .select('*')
                 .gte('created_at', new Date(new Date().getFullYear(), new Date().getMonth(), 1).toISOString()),
             supabaseClient.from('supplier_orders')
-                .select('order_id, order_number, expected_date, suppliers(supplier_name), supplier_order_items(*)')
+                .select('order_id, order_number, expected_date, inventory_updated, suppliers(supplier_name), supplier_order_items(*)')
                 .eq('order_status', 'נשלח')
         ]);
 
@@ -19025,10 +19029,11 @@ async function loadInventory() {
         const allStock = stockRes.data || [];
         const recentTransactionsCount = (transRes.data || []).length;
 
-        // Build map of incoming stock per (product_id || variation_name) from "נשלח" supplier orders
+        // Build map of incoming stock per (product_id || variation_name) from "נשלח" supplier orders not yet synced
         const incomingMap = new Map();
         const incomingOrders = (!incomingOrdersRes.error && Array.isArray(incomingOrdersRes.data)) ? incomingOrdersRes.data : [];
         incomingOrders.forEach(order => {
+            if (order.inventory_updated) return;
             const supplierName = order.suppliers?.supplier_name || 'ספק';
             const orderLabel = order.order_number ? `#${order.order_number}` : `#${String(order.order_id || '').slice(0, 6).toUpperCase()}`;
             const etaStr = order.expected_date ? new Date(order.expected_date).toLocaleDateString('he-IL') : '';
@@ -19972,150 +19977,731 @@ function printInventoryBalances() {
     }
 }
 
-async function retroactiveInventorySync() {
+// ============================================
+// Inventory Reset & Selective Purchase Order Sync
+// ============================================
+
+async function resetTotalInventory() {
     try {
         const { isConfirmed } = await Swal.fire({
-            title: 'סנכרון מלאי רטרואקטיבי',
-            text: 'האם לעדכן את המלאי עבור כל הזמנות הרכש שכבר נמצאות בסטטוס "התקבל"? (זה ימלא את המלאי לפי כל מה שקנית בעבר)',
-            icon: 'question',
-            showCancelButton: true,
-            confirmButtonText: 'כן, סנכרן הכל',
-            cancelButtonText: 'ביטול',
-            confirmButtonColor: '#10b981'
-        });
-
-        if (!isConfirmed) return;
-
-        Swal.fire({ 
-            title: 'מבצע סנכרון...', 
-            allowOutsideClick: false, 
-            didOpen: () => Swal.showLoading() 
-        });
-
-        const { data: orders, error: ordersError } = await supabaseClient
-            .from('supplier_orders')
-            .select('order_id, order_status, inventory_updated, expected_date, suppliers(supplier_name)')
-            .eq('order_status', 'התקבל')
-            .eq('inventory_updated', false);
-        
-        if (ordersError) throw ordersError;
-        
-        if (!orders || orders.length === 0) {
-            Swal.fire('לא נמצאו הזמנות הממתינות לסנכרון', 'כל הזמנות הרכש "התקבל" כבר מעודכנות במלאי.', 'info');
-            return;
-        }
-
-        let totalUpdated = 0;
-        let itemsProcessed = 0;
-        
-        for (const order of orders) {
-            const { data: items, error: itemsError } = await supabaseClient
-                .from('supplier_order_items')
-                .select('*')
-                .eq('order_id', order.order_id);
-            
-            if (itemsError) continue;
-
-            for (const item of items) {
-                const resolved = resolveOrderItemForInventory(item, products);
-                if (resolved.product && resolved.quantity > 0) {
-                    const receiptDate = order.expected_date ? new Date(order.expected_date).toLocaleDateString('he-IL') : 'לא ידוע';
-                    const supplierName = order.suppliers?.supplier_name || 'לא ידוע';
-                    await updateInventoryStock(resolved.product.product_id, resolved.variation, resolved.quantity, 'purchase', order.order_id, `הזמנה שהתקבלה ב-${receiptDate}, מאת ${supplierName}`);
-                    itemsProcessed++;
-                }
-            }
-            
-            await supabaseClient.from('supplier_orders').update({ inventory_updated: true }).eq('order_id', order.order_id);
-            totalUpdated++;
-        }
-        
-        await loadInventory();
-        Swal.fire('סנכרון הושלם!', `עודכנו ${totalUpdated} הזמנות (${itemsProcessed} שורות מלאי).`, 'success');
-        
-    } catch (e) {
-        console.error('❌ Sync failed:', e);
-        Swal.fire('שגיאה בסנכרון', e.message, 'error');
-    }
-}
-
-
-
-async function resetInventoryAndSyncDescriptions() {
-    try {
-        const { isConfirmed } = await Swal.fire({
-            title: 'איפוס ועדכון תיאורי תנועות',
-            text: 'פעולה זו תמחק את כל תנועות המלאי הקיימות ותייצר אותן מחדש עם התיאורים המפורטים (שם ספק ותאריך). האם להמשיך?',
+            title: 'איפוס מלאי כולל',
+            html: `
+                <div style="text-align: right; line-height: 1.6;">
+                    <p style="margin-bottom: 0.5rem;">פעולה זו תאפס לחלוטין את <strong>המלאי הכולל</strong>:</p>
+                    <ul style="margin: 0.5rem 0 0.75rem 0; padding-right: 1.25rem; color: #475569; font-size: 0.92rem;">
+                        <li>כל כמויות המלאי בכל המוצרים והווריאציות יתאפסו ל-<strong>0</strong></li>
+                        <li>כל היסטוריית תנועות המלאי תימחק</li>
+                        <li>כל הזמנות הרכש יסומנו כלא מסונכרנות (כך שניתן יהיה לסנכרן אותן מחדש לבחירתך)</li>
+                    </ul>
+                    <p style="color: #dc2626; font-weight: 600; margin: 0;">שים לב: פעולה זו אינה הפיכה.</p>
+                </div>
+            `,
             icon: 'warning',
             showCancelButton: true,
-            confirmButtonText: 'כן, בצע איפוס וסנכרון',
+            confirmButtonText: 'כן, אפס את המלאי',
             cancelButtonText: 'ביטול',
-            confirmButtonColor: '#d33'
+            confirmButtonColor: '#dc2626',
+            focusCancel: true
         });
 
         if (!isConfirmed) return;
 
-        Swal.fire({ 
-            title: 'מבצע איפוס וסנכרון...', 
-            allowOutsideClick: false, 
-            didOpen: () => Swal.showLoading() 
+        Swal.fire({
+            title: 'מאפס את המלאי הכולל...',
+            allowOutsideClick: false,
+            didOpen: () => Swal.showLoading()
         });
 
-        // 1. Delete all transactions
+        const ZERO_UUID = '00000000-0000-0000-0000-000000000000';
+
+        // 1. Delete all inventory transactions
         const { error: delTransError } = await supabaseClient
             .from('inventory_transactions')
             .delete()
-            .neq('product_id', '00000000-0000-0000-0000-000000000000'); // Delete all
-        
+            .neq('product_id', ZERO_UUID);
         if (delTransError) throw delTransError;
 
-        // 2. Reset all stock quantities to 0
-        const { error: resetStockError } = await supabaseClient
+        // 2. Delete all product_stock records for a completely clean slate (fallback to zeroing if delete is blocked)
+        const { error: delStockError } = await supabaseClient
             .from('product_stock')
+            .delete()
+            .neq('product_id', ZERO_UUID);
+        if (delStockError) {
+            console.warn('⚠️ Could not delete product_stock rows, falling back to zero update:', delStockError);
+            const { error: resetStockError } = await supabaseClient
+                .from('product_stock')
+                .update({ stock_quantity: 0, updated_at: new Date().toISOString() })
+                .neq('product_id', ZERO_UUID);
+            if (resetStockError) throw resetStockError;
+        }
+
+        // 3. Reset total stock_quantity on products table
+        const { error: resetProductsError } = await supabaseClient
+            .from('products')
             .update({ stock_quantity: 0 })
-            .neq('product_id', '00000000-0000-0000-0000-000000000000'); // PostgREST requires a WHERE clause for update
-        
-        if (resetStockError) throw resetStockError;
+            .neq('product_id', ZERO_UUID);
+        if (resetProductsError) throw resetProductsError;
 
-        // 3. Mark all orders as NOT updated so they can be re-synced
-        await supabaseClient.from('supplier_orders').update({ inventory_updated: false }).eq('order_status', 'התקבל').neq('order_id', '00000000-0000-0000-0000-000000000000');
-        
-        // 4. Mark all deals as NOT updated so they can be re-synced (if we had deal sync logic)
-        await supabaseClient.from('deals').update({ inventory_updated: false }).eq('deal_status', 'זכייה').neq('deal_id', '00000000-0000-0000-0000-000000000000');
+        if (Array.isArray(products)) {
+            products.forEach(p => { p.stock_quantity = 0; });
+        }
 
-        // 5. Run the new sync logic
-        await retroactiveInventorySync();
-        
-        // 6. Also sync deals (sales)
-        const { data: deals, error: dealsError } = await supabaseClient
+        // 4. Mark all supplier orders as NOT synced so the user can choose which ones to sync
+        const { error: resetOrdersError } = await supabaseClient
+            .from('supplier_orders')
+            .update({ inventory_updated: false })
+            .neq('order_id', ZERO_UUID);
+        if (resetOrdersError) throw resetOrdersError;
+
+        // 5. Mark deals as NOT synced (best-effort)
+        const { error: resetDealsError } = await supabaseClient
             .from('deals')
-            .select('deal_id, deal_status, inventory_updated, created_at, customers(business_name)')
-            .eq('deal_status', 'זכייה');
-        
-        if (!dealsError && deals) {
-            for (const deal of deals) {
-                const { data: items } = await supabaseClient.from('deal_items').select('*').eq('deal_id', deal.deal_id);
-                if (items) {
-                    for (const item of items) {
-                        const product = products.find(p => p.product_id === item.product_id);
-                        if (product) {
-                            const variation = item.variation_name || 'כללי';
-                            const saleDate = new Date(deal.created_at).toLocaleDateString('he-IL');
-                            const customerName = deal.customers?.business_name || 'לקוח';
-                            await updateInventoryStock(product.product_id, variation, -parseFloat(item.quantity || 0), 'sale', deal.deal_id, `מכירה בתאריך ${saleDate}, עבור ${customerName}`);
-                        }
-                    }
+            .update({ inventory_updated: false })
+            .neq('deal_id', ZERO_UUID);
+        if (resetDealsError) {
+            console.warn('⚠️ Could not reset deals inventory_updated flag:', resetDealsError);
+        }
+
+        if (typeof logAction === 'function') {
+            logAction('update', 'inventory', null, 'איפוס מלאי כולל', 'המלאי הכולל ותנועות המלאי אופסו לחלוטין ל-0');
+        }
+
+        await loadInventory();
+        if (typeof loadSupplierOrders === 'function' && document.getElementById('supplier-orders-list')) {
+            loadSupplierOrders();
+        }
+
+        Swal.fire({
+            title: 'המלאי אופס בהצלחה!',
+            text: 'המלאי הכולל אופס לחלוטין ל-0. כעת ניתן ללחוץ על "סנכרון" כדי לבחור אילו הזמנות רכש לסנכרן למלאי.',
+            icon: 'success'
+        });
+    } catch (e) {
+        console.error('❌ Total inventory reset failed:', e);
+        Swal.fire('שגיאה באיפוס המלאי', e.message || 'אירעה שגיאה בעת איפוס המלאי', 'error');
+    }
+}
+
+const inventorySyncState = {
+    orders: [],
+    catalogProducts: [],
+    selectedIds: new Set(),
+    expandedIds: new Set(),
+    allowResync: false,
+    isSubmitting: false
+};
+
+function isOrderSelectableForSync(order) {
+    if (!order || order.resolvedItems.length === 0) return false;
+    return !order.inventoryUpdated || inventorySyncState.allowResync;
+}
+
+async function openInventorySyncModal() {
+    const modal = document.getElementById('inventory-sync-modal');
+    const container = document.getElementById('inv-sync-orders-container');
+    if (!modal || !container) return;
+
+    // Reset modal state & filters
+    inventorySyncState.orders = [];
+    inventorySyncState.selectedIds = new Set();
+    inventorySyncState.expandedIds = new Set();
+    inventorySyncState.allowResync = false;
+    inventorySyncState.isSubmitting = false;
+
+    const searchInput = document.getElementById('inv-sync-search');
+    const statusFilter = document.getElementById('inv-sync-status-filter');
+    const stateFilter = document.getElementById('inv-sync-state-filter');
+    const allowResyncCheckbox = document.getElementById('inv-sync-allow-resync');
+    if (searchInput) searchInput.value = '';
+    if (statusFilter) statusFilter.value = 'active';
+    if (stateFilter) stateFilter.value = 'all';
+    if (allowResyncCheckbox) allowResyncCheckbox.checked = false;
+
+    container.innerHTML = '<div style="padding: 2.5rem; text-align: center;"><div class="spinner"></div></div>';
+    updateInventorySyncFooter();
+    modal.classList.add('active');
+    await reloadInventorySyncOrders(true);
+}
+
+async function reloadInventorySyncOrders(focusSearch = false) {
+    const container = document.getElementById('inv-sync-orders-container');
+    if (!container) return;
+
+    try {
+        const [productsRes, ordersRes] = await Promise.all([
+            supabaseClient.from('products').select('*').eq('active', true),
+            supabaseClient
+                .from('supplier_orders')
+                .select('*, suppliers(supplier_name), supplier_order_items(*)')
+                .order('created_at', { ascending: false })
+        ]);
+
+        if (productsRes.error) throw productsRes.error;
+        if (ordersRes.error) throw ordersRes.error;
+
+        const catalogList = productsRes.data || products || [];
+        inventorySyncState.catalogProducts = catalogList;
+
+        inventorySyncState.orders = (ordersRes.data || []).map(order => {
+            const supplierName = order.suppliers?.supplier_name || 'לא ידוע';
+            const orderLabel = order.order_number
+                ? `#${order.order_number}`
+                : `#${String(order.order_id || '').slice(0, 6).toUpperCase()}`;
+            const rawItems = Array.isArray(order.supplier_order_items) ? order.supplier_order_items : [];
+            const resolvedItems = [];
+            const unmatchedItems = [];
+
+            rawItems.forEach(item => {
+                const resolved = resolveOrderItemForInventory(item, catalogList);
+                if (resolved.product && resolved.quantity > 0) {
+                    resolvedItems.push({
+                        raw: item,
+                        product: resolved.product,
+                        variation: resolved.variation,
+                        quantity: resolved.quantity
+                    });
+                } else {
+                    unmatchedItems.push({
+                        raw: item,
+                        description: item.description || item.sku || 'פריט ללא תיאור',
+                        quantity: parseFloat(item.quantity || 0)
+                    });
                 }
-                await supabaseClient.from('deals').update({ inventory_updated: true }).eq('deal_id', deal.deal_id);
+            });
+
+            const totalMatchedQty = Math.round(
+                resolvedItems.reduce((sum, entry) => sum + entry.quantity, 0) * 100
+            ) / 100;
+
+            const cleanNotes = String(order.notes || '')
+                .split('|||METADATA|||')[0]
+                .split('<<<EXTRA_DATA>>>')[0]
+                .split('<<>>')[0]
+                .trim();
+
+            const itemsSearchText = rawItems
+                .map(it => `${it.description || ''} ${it.sku || ''}`)
+                .join(' ');
+
+            return {
+                order_id: order.order_id,
+                supplier_id: order.supplier_id || '',
+                orderLabel,
+                supplierName,
+                orderStatus: order.order_status || 'חדש',
+                inventoryUpdated: Boolean(order.inventory_updated),
+                createdAt: order.created_at,
+                expectedDate: order.expected_date,
+                cleanNotes,
+                rawItems,
+                resolvedItems,
+                unmatchedItems,
+                totalMatchedQty,
+                searchBlob: `${orderLabel} ${order.order_id} ${supplierName} ${cleanNotes} ${itemsSearchText}`.toLowerCase()
+            };
+        });
+
+        // Remove any previously selected IDs that are no longer selectable after refresh
+        const selectableIdSet = new Set(
+            inventorySyncState.orders.filter(isOrderSelectableForSync).map(o => o.order_id)
+        );
+        Array.from(inventorySyncState.selectedIds).forEach(id => {
+            if (!selectableIdSet.has(id)) inventorySyncState.selectedIds.delete(id);
+        });
+
+        renderInventorySyncOrders();
+        if (focusSearch) {
+            const searchInput = document.getElementById('inv-sync-search');
+            if (searchInput) setTimeout(() => searchInput.focus(), 60);
+        }
+    } catch (err) {
+        console.error('❌ Error loading supplier orders for inventory sync:', err);
+        container.innerHTML = `<div class="inv-sync-empty-state" style="color: var(--error-color);">שגיאה בטעינת הזמנות הרכש: ${escapeHtml(err.message || 'שגיאה לא ידועה')}</div>`;
+    }
+}
+
+function closeInventorySyncModal() {
+    if (inventorySyncState.isSubmitting) return;
+    const modal = document.getElementById('inventory-sync-modal');
+    if (modal) modal.classList.remove('active');
+}
+
+function getFilteredInventorySyncOrders() {
+    const searchTerm = (document.getElementById('inv-sync-search')?.value || '').trim().toLowerCase();
+    const statusFilter = document.getElementById('inv-sync-status-filter')?.value || 'active';
+    const stateFilter = document.getElementById('inv-sync-state-filter')?.value || 'all';
+
+    return inventorySyncState.orders.filter(order => {
+        if (statusFilter === 'active' && order.orderStatus === 'בוטל') return false;
+        if (statusFilter !== 'active' && statusFilter !== 'all' && order.orderStatus !== statusFilter) return false;
+
+        if (stateFilter === 'unsynced' && order.inventoryUpdated) return false;
+        if (stateFilter === 'synced' && !order.inventoryUpdated) return false;
+
+        if (searchTerm && !order.searchBlob.includes(searchTerm)) return false;
+
+        return true;
+    });
+}
+
+function renderInventorySyncOrders() {
+    const container = document.getElementById('inv-sync-orders-container');
+    if (!container) return;
+
+    const filtered = getFilteredInventorySyncOrders();
+
+    if (inventorySyncState.orders.length === 0) {
+        container.innerHTML = '<div class="inv-sync-empty-state">לא נמצאו הזמנות רכש במערכת.</div>';
+        updateInventorySyncFooter();
+        return;
+    }
+
+    if (filtered.length === 0) {
+        container.innerHTML = '<div class="inv-sync-empty-state">לא נמצאו הזמנות רכש התואמות לסינון הנוכחי.</div>';
+        updateInventorySyncFooter();
+        return;
+    }
+
+    const selectableVisible = filtered.filter(isOrderSelectableForSync);
+    const selectedVisibleCount = selectableVisible.filter(o => inventorySyncState.selectedIds.has(o.order_id)).length;
+    const allVisibleSelected = selectableVisible.length > 0 && selectedVisibleCount === selectableVisible.length;
+    const someVisibleSelected = selectedVisibleCount > 0 && selectedVisibleCount < selectableVisible.length;
+
+    const rowsHtml = filtered.map(order => {
+        const selectable = isOrderSelectableForSync(order);
+        const isSelected = inventorySyncState.selectedIds.has(order.order_id);
+        const isExpanded = inventorySyncState.expandedIds.has(order.order_id);
+        const safeId = escapeHtml(order.order_id);
+        const safeSupplierId = escapeHtml(order.supplier_id);
+        const createdDateStr = order.createdAt
+            ? new Date(order.createdAt).toLocaleDateString('he-IL', { day: '2-digit', month: '2-digit', year: '2-digit' })
+            : '-';
+        const expectedDateStr = order.expectedDate
+            ? new Date(order.expectedDate).toLocaleDateString('he-IL', { day: '2-digit', month: '2-digit', year: '2-digit' })
+            : '';
+
+        const statusBadgeClass = typeof getStatusBadgeClass === 'function'
+            ? getStatusBadgeClass(order.orderStatus)
+            : 'badge-pending';
+
+        let itemsCellHtml = '';
+        if (order.resolvedItems.length > 0) {
+            itemsCellHtml = `
+                <div style="display: flex; flex-direction: column; gap: 0.25rem; align-items: flex-start;">
+                    <span class="inv-sync-num" style="font-weight: 600; color: var(--text-primary);">
+                        ${order.resolvedItems.length} פריטים &bull; <span style="color: #059669;">+${order.totalMatchedQty.toLocaleString()}</span>
+                    </span>
+                    ${order.unmatchedItems.length > 0
+                        ? `<span class="inv-sync-pill inv-sync-pill-warn" title="פריטים אלו אינם משויכים לקטלוג וידולגו בסנכרון">${order.unmatchedItems.length} ללא התאמה</span>`
+                        : ''}
+                </div>
+            `;
+        } else {
+            itemsCellHtml = `<span class="inv-sync-pill inv-sync-pill-empty">ללא פריטים תואמים (${order.rawItems.length})</span>`;
+        }
+
+        const syncBadgeHtml = order.inventoryUpdated
+            ? `<span class="inv-sync-pill inv-sync-pill-synced">✓ מסונכרן</span>`
+            : `<span class="inv-sync-pill inv-sync-pill-unsynced">לא מסונכרן</span>`;
+
+        const disabledReason = order.resolvedItems.length === 0
+            ? 'אין בהזמנה זו פריטים המשויכים לקטלוג המוצרים'
+            : (order.inventoryUpdated && !inventorySyncState.allowResync
+                ? 'הזמנה זו כבר סונכרנה למלאי. סמן "אפשר בחירה מחדש" כדי לבחור בה שוב.'
+                : '');
+
+        const rowClasses = [
+            'inv-sync-row',
+            selectable ? 'selectable' : 'is-disabled',
+            isSelected ? 'selected' : ''
+        ].join(' ');
+
+        let detailsRowHtml = '';
+        if (isExpanded) {
+            const matchedChips = order.resolvedItems.map(entry => {
+                const unit = entry.product.category === 'מברשות'
+                    ? (entry.quantity === 1 ? 'קרטון' : 'קרטונים')
+                    : (entry.product.unit || "יח'");
+                const varLabel = entry.variation && entry.variation !== 'כללי'
+                    ? ` <span style="color: var(--text-tertiary);">(${escapeHtml(entry.variation)})</span>`
+                    : '';
+                return `
+                    <div class="inv-sync-item-chip">
+                        <span style="min-width: 0; overflow: hidden; text-overflow: ellipsis;">
+                            <strong>${escapeHtml(entry.product.product_name)}</strong>${varLabel}
+                        </span>
+                        <span class="inv-sync-item-qty">+${entry.quantity.toLocaleString()} ${escapeHtml(unit)}</span>
+                    </div>
+                `;
+            }).join('');
+
+            const unmatchedChips = order.unmatchedItems.map(entry => `
+                <div class="inv-sync-item-chip unmatched">
+                    <span style="min-width: 0; overflow: hidden; text-overflow: ellipsis;">
+                        ${escapeHtml(entry.description)} <span style="opacity: 0.8;">(ידולג - לא בקטלוג)</span>
+                    </span>
+                    <span class="inv-sync-item-qty">${entry.quantity > 0 ? entry.quantity.toLocaleString() : '-'}</span>
+                </div>
+            `).join('');
+
+            const detailsContent = (matchedChips || unmatchedChips)
+                ? `<div class="inv-sync-details-list">${matchedChips}${unmatchedChips}</div>`
+                : `<div style="font-size: 0.84rem; color: var(--text-tertiary);">אין שורות פריטים בהזמנה זו.</div>`;
+
+            detailsRowHtml = `
+                <tr class="inv-sync-details-row">
+                    <td colspan="9">
+                        <div class="inv-sync-details-box">
+                            ${order.cleanNotes ? `<div style="font-size: 0.82rem; color: var(--text-secondary);"><strong>הערות הזמנה:</strong> ${escapeHtml(order.cleanNotes)}</div>` : ''}
+                            ${detailsContent}
+                        </div>
+                    </td>
+                </tr>
+            `;
+        }
+
+        return `
+            <tr class="${rowClasses}" ${selectable ? `onclick="toggleInventorySyncOrder('${safeId}', event)"` : ''} ${disabledReason ? `title="${escapeHtml(disabledReason)}"` : ''}>
+                <td style="width: 42px; text-align: center;">
+                    <input type="checkbox"
+                           class="inv-sync-checkbox"
+                           ${isSelected ? 'checked' : ''}
+                           ${selectable ? '' : 'disabled'}
+                           aria-label="בחר הזמנה ${escapeHtml(order.orderLabel)}"
+                           onclick="event.stopPropagation()"
+                           onchange="toggleInventorySyncOrder('${safeId}', event)">
+                </td>
+                <td style="width: 38px; text-align: center;" onclick="event.stopPropagation()">
+                    <button type="button"
+                            class="inv-sync-expand-btn ${isExpanded ? 'expanded' : ''}"
+                            onclick="toggleInventorySyncOrderExpand('${safeId}', event)"
+                            title="${isExpanded ? 'הסתר פריטים' : 'הצג פריטים בהזמנה'}"
+                            aria-expanded="${isExpanded ? 'true' : 'false'}">
+                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"></polyline></svg>
+                    </button>
+                </td>
+                <td class="inv-sync-num" style="white-space: nowrap;">
+                    <strong>${escapeHtml(order.orderLabel)}</strong>
+                </td>
+                <td dir="auto" style="max-width: 210px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title="${escapeHtml(order.supplierName)}">
+                    ${typeof fixBiDi === 'function' ? fixBiDi(escapeHtml(order.supplierName)) : escapeHtml(order.supplierName)}
+                </td>
+                <td class="inv-sync-num" style="white-space: nowrap;">
+                    <div>${createdDateStr}</div>
+                    ${expectedDateStr && expectedDateStr !== createdDateStr
+                        ? `<div style="font-size: 0.76rem; color: var(--text-tertiary);">צפי: ${expectedDateStr}</div>`
+                        : ''}
+                </td>
+                <td style="white-space: nowrap;">
+                    <span class="badge ${statusBadgeClass}">${escapeHtml(order.orderStatus)}</span>
+                </td>
+                <td>${itemsCellHtml}</td>
+                <td style="white-space: nowrap;">${syncBadgeHtml}</td>
+                <td style="width: 48px; text-align: center;" onclick="event.stopPropagation()">
+                    <button type="button"
+                            class="btn btn-secondary btn-sm inv-btn-press"
+                            style="padding: 0.3rem 0.45rem;"
+                            onclick="viewSupplierOrder('${safeId}', '${safeSupplierId}')"
+                            title="צפה בפרטי ההזמנה">
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>
+                    </button>
+                </td>
+            </tr>
+            ${detailsRowHtml}
+        `;
+    }).join('');
+
+    container.innerHTML = `
+        <table class="inv-sync-table">
+            <thead>
+                <tr>
+                    <th style="width: 42px; text-align: center;">
+                        <input type="checkbox"
+                               id="inv-sync-select-all"
+                               class="inv-sync-checkbox"
+                               ${allVisibleSelected ? 'checked' : ''}
+                               ${selectableVisible.length === 0 ? 'disabled' : ''}
+                               title="בחר / בטל בחירת כל ההזמנות המוצגות"
+                               onchange="toggleAllVisibleInventorySyncOrders(this.checked)">
+                    </th>
+                    <th style="width: 38px;"></th>
+                    <th>מס׳ הזמנה</th>
+                    <th>ספק</th>
+                    <th>תאריך</th>
+                    <th>סטטוס</th>
+                    <th>פריטים למלאי</th>
+                    <th>מצב סנכרון</th>
+                    <th style="width: 48px; text-align: center;">צפה</th>
+                </tr>
+            </thead>
+            <tbody>
+                ${rowsHtml}
+            </tbody>
+        </table>
+    `;
+
+    const masterCheckbox = document.getElementById('inv-sync-select-all');
+    if (masterCheckbox) {
+        masterCheckbox.indeterminate = someVisibleSelected;
+    }
+
+    updateInventorySyncFooter();
+}
+
+function toggleInventorySyncOrder(orderId, event) {
+    if (event && event.target && event.target.closest('button')) return;
+    const order = inventorySyncState.orders.find(o => o.order_id === orderId);
+    if (!order || !isOrderSelectableForSync(order)) return;
+
+    if (inventorySyncState.selectedIds.has(orderId)) {
+        inventorySyncState.selectedIds.delete(orderId);
+    } else {
+        inventorySyncState.selectedIds.add(orderId);
+    }
+    renderInventorySyncOrders();
+}
+
+function toggleAllVisibleInventorySyncOrders(checked) {
+    const visibleSelectable = getFilteredInventorySyncOrders().filter(isOrderSelectableForSync);
+    visibleSelectable.forEach(order => {
+        if (checked) {
+            inventorySyncState.selectedIds.add(order.order_id);
+        } else {
+            inventorySyncState.selectedIds.delete(order.order_id);
+        }
+    });
+    renderInventorySyncOrders();
+}
+
+function selectVisibleInventorySyncOrders(mode) {
+    if (mode === 'received') {
+        const statusFilterEl = document.getElementById('inv-sync-status-filter');
+        if (statusFilterEl && !['active', 'all', 'התקבל'].includes(statusFilterEl.value)) {
+            statusFilterEl.value = 'התקבל';
+        }
+    }
+    const visible = getFilteredInventorySyncOrders();
+    visible.forEach(order => {
+        if (!isOrderSelectableForSync(order)) return;
+        if (mode === 'received') {
+            if (order.orderStatus === 'התקבל' && !order.inventoryUpdated) {
+                inventorySyncState.selectedIds.add(order.order_id);
+            }
+        } else {
+            inventorySyncState.selectedIds.add(order.order_id);
+        }
+    });
+    renderInventorySyncOrders();
+}
+
+function clearInventorySyncSelection() {
+    inventorySyncState.selectedIds.clear();
+    renderInventorySyncOrders();
+}
+
+function toggleAllowResyncOrders(allowed) {
+    inventorySyncState.allowResync = Boolean(allowed);
+    if (!inventorySyncState.allowResync) {
+        inventorySyncState.orders.forEach(order => {
+            if (order.inventoryUpdated) {
+                inventorySyncState.selectedIds.delete(order.order_id);
+            }
+        });
+    }
+    renderInventorySyncOrders();
+}
+
+function toggleInventorySyncOrderExpand(orderId, event) {
+    if (event) event.stopPropagation();
+    if (inventorySyncState.expandedIds.has(orderId)) {
+        inventorySyncState.expandedIds.delete(orderId);
+    } else {
+        inventorySyncState.expandedIds.add(orderId);
+    }
+    renderInventorySyncOrders();
+}
+
+function updateInventorySyncFooter() {
+    const summaryEl = document.getElementById('inv-sync-summary');
+    const confirmBtn = document.getElementById('inv-sync-confirm-btn');
+    if (!summaryEl || !confirmBtn) return;
+
+    const selectedOrders = inventorySyncState.orders.filter(o => inventorySyncState.selectedIds.has(o.order_id));
+    const count = selectedOrders.length;
+
+    if (count === 0) {
+        summaryEl.innerHTML = 'לא נבחרו הזמנות לסנכרון';
+        confirmBtn.disabled = true;
+        confirmBtn.textContent = 'סנכרן נבחרות';
+        return;
+    }
+
+    const totalLines = selectedOrders.reduce((sum, o) => sum + o.resolvedItems.length, 0);
+    const totalQty = Math.round(selectedOrders.reduce((sum, o) => sum + o.totalMatchedQty, 0) * 100) / 100;
+    const resyncCount = selectedOrders.filter(o => o.inventoryUpdated).length;
+
+    let html = `<span>נבחרו <strong>${count}</strong> הזמנות &bull; <strong>${totalLines}</strong> שורות פריטים &bull; סה״כ <strong style="color: #059669;">+${totalQty.toLocaleString()}</strong> יח׳</span>`;
+    if (resyncCount > 0) {
+        html += ` <span class="inv-sync-pill inv-sync-pill-warn">⚠️ כולל ${resyncCount} הזמנות שכבר סונכרנו בעבר</span>`;
+    }
+
+    summaryEl.innerHTML = html;
+    confirmBtn.disabled = false;
+    confirmBtn.textContent = count === 1 ? 'סנכרן הזמנה אחת' : `סנכרן ${count} הזמנות`;
+}
+
+async function executeSelectedInventorySync() {
+    if (inventorySyncState.isSubmitting) return;
+
+    const selectedOrders = inventorySyncState.orders
+        .filter(o => inventorySyncState.selectedIds.has(o.order_id))
+        .sort((a, b) => new Date(a.createdAt || 0) - new Date(b.createdAt || 0));
+
+    if (selectedOrders.length === 0) {
+        Swal.fire('לא נבחרו הזמנות', 'יש לסמן לפחות הזמנת רכש אחת לסנכרון.', 'info');
+        return;
+    }
+
+    const totalLines = selectedOrders.reduce((sum, o) => sum + o.resolvedItems.length, 0);
+    const totalQty = Math.round(selectedOrders.reduce((sum, o) => sum + o.totalMatchedQty, 0) * 100) / 100;
+    const resyncCount = selectedOrders.filter(o => o.inventoryUpdated).length;
+    const unmatchedTotal = selectedOrders.reduce((sum, o) => sum + o.unmatchedItems.length, 0);
+
+    const previewList = selectedOrders.slice(0, 6).map(o =>
+        `<li><strong>${escapeHtml(o.orderLabel)}</strong> — ${escapeHtml(o.supplierName)} (${o.resolvedItems.length} פריטים, +${o.totalMatchedQty.toLocaleString()})</li>`
+    ).join('');
+    const extraCountNote = selectedOrders.length > 6
+        ? `<li style="color: #64748b;">...ועוד ${selectedOrders.length - 6} הזמנות נוספות</li>`
+        : '';
+
+    const warningsHtml = [
+        resyncCount > 0
+            ? `<p style="color: #b45309; background: #fffbeb; border: 1px solid #fde68a; border-radius: 8px; padding: 0.5rem 0.75rem; font-size: 0.88rem; margin-top: 0.75rem;">⚠️ שים לב: ${resyncCount} מההזמנות שנבחרו כבר סונכרנו בעבר — הכמויות שלהן יתווספו שוב למלאי.</p>`
+            : '',
+        unmatchedTotal > 0
+            ? `<p style="color: #64748b; font-size: 0.85rem; margin-top: 0.5rem;">הערה: ${unmatchedTotal} שורות ללא התאמה לקטלוג המוצרים ידולגו אוטומטית.</p>`
+            : ''
+    ].join('');
+
+    const { isConfirmed } = await Swal.fire({
+        title: `סנכרון ${selectedOrders.length} הזמנות רכש למלאי`,
+        html: `
+            <div style="text-align: right; line-height: 1.55; font-size: 0.93rem;">
+                <p style="margin-bottom: 0.5rem;">יתווספו למלאי <strong>${totalLines}</strong> שורות פריטים (סה״כ <strong>+${totalQty.toLocaleString()}</strong> יח׳) מההזמנות הבאות:</p>
+                <ul style="margin: 0.4rem 0; padding-right: 1.25rem; color: #334155;">
+                    ${previewList}
+                    ${extraCountNote}
+                </ul>
+                ${warningsHtml}
+            </div>
+        `,
+        icon: resyncCount > 0 ? 'warning' : 'question',
+        showCancelButton: true,
+        confirmButtonText: 'כן, בצע סנכרון',
+        cancelButtonText: 'ביטול',
+        confirmButtonColor: '#10b981'
+    });
+
+    if (!isConfirmed) return;
+
+    inventorySyncState.isSubmitting = true;
+    const confirmBtn = document.getElementById('inv-sync-confirm-btn');
+    if (confirmBtn) confirmBtn.disabled = true;
+
+    Swal.fire({
+        title: 'מסנכרן הזמנות רכש למלאי...',
+        html: '<div id="inv-sync-progress-text" style="font-size: 0.95rem; color: #475569;">מתחיל סנכרון...</div>',
+        allowOutsideClick: false,
+        didOpen: () => Swal.showLoading()
+    });
+
+    try {
+        const catalogList = inventorySyncState.catalogProducts.length > 0
+            ? inventorySyncState.catalogProducts
+            : (products || []);
+
+        let ordersSynced = 0;
+        let itemsProcessed = 0;
+        let totalQtyAdded = 0;
+        const syncedOrderLabels = [];
+
+        for (let i = 0; i < selectedOrders.length; i++) {
+            const order = selectedOrders[i];
+            const progressEl = document.getElementById('inv-sync-progress-text');
+            if (progressEl) {
+                progressEl.textContent = `מסנכרן הזמנה ${i + 1} מתוך ${selectedOrders.length} (${order.orderLabel} - ${order.supplierName})...`;
+            }
+
+            // Fetch latest items for this order in case the user inspected/edited it
+            const { data: freshItems, error: itemsError } = await supabaseClient
+                .from('supplier_order_items')
+                .select('*')
+                .eq('order_id', order.order_id);
+
+            if (itemsError) throw itemsError;
+
+            const receiptDate = order.expectedDate
+                ? new Date(order.expectedDate).toLocaleDateString('he-IL')
+                : (order.createdAt ? new Date(order.createdAt).toLocaleDateString('he-IL') : 'לא ידוע');
+
+            let orderMatchedCount = 0;
+            for (const item of (freshItems || [])) {
+                const resolved = resolveOrderItemForInventory(item, catalogList);
+                if (resolved.product && resolved.quantity > 0) {
+                    await updateInventoryStock(
+                        resolved.product.product_id,
+                        resolved.variation,
+                        resolved.quantity,
+                        'purchase',
+                        order.order_id,
+                        `הזמנה ${order.orderLabel} שהתקבלה ב-${receiptDate}, מאת ${order.supplierName}`
+                    );
+                    orderMatchedCount++;
+                    itemsProcessed++;
+                    totalQtyAdded = Math.round((totalQtyAdded + resolved.quantity) * 100) / 100;
+                }
+            }
+
+            if (orderMatchedCount > 0) {
+                const { error: updateOrderError } = await supabaseClient
+                    .from('supplier_orders')
+                    .update({ inventory_updated: true })
+                    .eq('order_id', order.order_id);
+                if (updateOrderError) throw updateOrderError;
+
+                ordersSynced++;
+                syncedOrderLabels.push(order.orderLabel);
             }
         }
 
-        Swal.fire('הסנכרון הושלם!', 'כל תנועות המלאי עודכנו עם התיאורים החדשים.', 'success');
-        await loadInventory();
+        if (typeof logAction === 'function' && ordersSynced > 0) {
+            logAction(
+                'update',
+                'inventory',
+                null,
+                'סנכרון הזמנות רכש למלאי',
+                `סונכרנו ${ordersSynced} הזמנות (${syncedOrderLabels.join(', ')}) — ${itemsProcessed} שורות פריטים, סה״כ +${totalQtyAdded.toLocaleString()}`
+            );
+        }
 
+        inventorySyncState.isSubmitting = false;
+        closeInventorySyncModal();
+
+        await loadInventory();
+        if (typeof loadSupplierOrders === 'function' && document.getElementById('supplier-orders-list')) {
+            loadSupplierOrders();
+        }
+
+        Swal.fire({
+            title: 'הסנכרון הושלם בהצלחה!',
+            text: `סונכרנו ${ordersSynced} הזמנות רכש (${itemsProcessed} שורות מלאי, סה״כ +${totalQtyAdded.toLocaleString()} יח׳).`,
+            icon: 'success'
+        });
     } catch (e) {
-        console.error('❌ Reset & Sync failed:', e);
-        Swal.fire('שגיאה בתהליך', e.message, 'error');
+        console.error('❌ Selected orders sync failed:', e);
+        inventorySyncState.isSubmitting = false;
+        updateInventorySyncFooter();
+        Swal.fire('שגיאה בסנכרון', e.message || 'אירעה שגיאה בעת סנכרון ההזמנות', 'error');
     }
 }
 
