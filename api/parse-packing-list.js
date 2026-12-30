@@ -259,12 +259,68 @@ function sanitizeParsedData(raw, catalog) {
   };
 }
 
+let cachedWorkingModel = null;
+
+async function discoverAvailableGeminiModels(apiKey) {
+  const url = `https://generativelanguage.googleapis.com/v1beta/models?pageSize=100&key=${encodeURIComponent(apiKey)}`;
+  const response = await fetch(url, { method: 'GET' });
+  if (!response.ok) {
+    const errText = await response.text().catch(() => '');
+    console.error(`Gemini models.list failed (HTTP ${response.status}):`, errText.slice(0, 300));
+    return [];
+  }
+
+  const data = await response.json().catch(() => ({}));
+  const models = Array.isArray(data.models) ? data.models : [];
+
+  const excludedPattern = /(embedding|imagen|veo|tts|native-audio|audio|live|robotics|computer-use|deep-research|aqa|bison|gecko|learnlm|gemma|medlm|vision-only)/i;
+
+  const candidates = models
+    .filter(m =>
+      Array.isArray(m.supportedGenerationMethods) &&
+      m.supportedGenerationMethods.includes('generateContent') &&
+      typeof m.name === 'string' &&
+      /^models\/gemini-/i.test(m.name) &&
+      !excludedPattern.test(m.name)
+    )
+    .map(m => m.name.replace(/^models\//, ''));
+
+  const scoreModel = (name) => {
+    const lower = name.toLowerCase();
+    let score = 0;
+
+    if (lower === 'gemini-flash-latest') return 10000;
+    if (lower === 'gemini-pro-latest') return 7000;
+
+    // Extract major.minor version if present (e.g., gemini-3.8-flash -> 3.8)
+    const verMatch = lower.match(/gemini-(\d+(?:\.\d+)?)/);
+    const ver = verMatch ? parseFloat(verMatch[1]) : 0;
+    score += ver * 100;
+
+    // Prefer Flash models (fast, multimodal, high free-tier quota)
+    if (lower.includes('flash') && !lower.includes('lite')) score += 500;
+    else if (lower.includes('flash-lite')) score += 420;
+    else if (lower.includes('hydrogen')) score += 480;
+    else if (lower.includes('pro')) score += 350;
+
+    // Prefer stable over preview/exp
+    if (lower.includes('preview')) score -= 40;
+    if (lower.includes('exp')) score -= 80;
+    if (lower.includes('thinking')) score -= 30;
+    if (lower.includes('image')) score -= 200;
+
+    return score;
+  };
+
+  return [...new Set(candidates)].sort((a, b) => scoreModel(b) - scoreModel(a));
+}
+
 export default async function handler(req, res) {
   if (req.method !== 'POST') {
     return res.status(405).json({ success: false, message: 'Method not allowed' });
   }
 
-  const apiKey = process.env.GEMINI_API_KEY;
+  const apiKey = (process.env.GEMINI_API_KEY || '').trim();
   if (!apiKey) {
     return res.status(500).json({
       success: false,
@@ -340,14 +396,29 @@ export default async function handler(req, res) {
     });
   }
 
-  const primaryModel = (process.env.GEMINI_MODEL || 'gemini-2.5-flash').trim();
-  const modelsToTry = primaryModel === 'gemini-2.0-flash'
-    ? ['gemini-2.0-flash']
-    : [primaryModel, 'gemini-2.0-flash'];
+  const envModel = (process.env.GEMINI_MODEL || '').trim();
+  const initialCandidates = [];
+  if (envModel) initialCandidates.push(envModel);
+  if (cachedWorkingModel && !initialCandidates.includes(cachedWorkingModel)) {
+    initialCandidates.push(cachedWorkingModel);
+  }
+  if (!initialCandidates.includes('gemini-flash-latest')) {
+    initialCandidates.push('gemini-flash-latest');
+  }
+  if (!initialCandidates.includes('gemini-2.5-flash')) {
+    initialCandidates.push('gemini-2.5-flash');
+  }
 
+  const tried = new Set();
+  const queue = [...initialCandidates];
+  let discovered = false;
   let lastError = null;
 
-  for (const model of modelsToTry) {
+  while (queue.length > 0) {
+    const model = queue.shift();
+    if (!model || tried.has(model)) continue;
+    tried.add(model);
+
     try {
       const result = await callGemini({ apiKey, model, parts });
 
@@ -355,9 +426,19 @@ export default async function handler(req, res) {
         const apiMsg = result.parsed?.error?.message || result.rawText?.slice(0, 300) || `HTTP ${result.status}`;
         console.error(`Gemini API error (${model}, HTTP ${result.status}):`, apiMsg);
 
-        // Retry with fallback model only if model not found / unsupported
-        if (result.status === 404 && model !== modelsToTry[modelsToTry.length - 1]) {
-          lastError = { status: result.status, message: apiMsg };
+        if (result.status === 404) {
+          lastError = { status: 404, model, message: apiMsg };
+          if (cachedWorkingModel === model) cachedWorkingModel = null;
+
+          // Dynamically discover active models for this API key on first 404
+          if (!discovered) {
+            discovered = true;
+            const liveModels = await discoverAvailableGeminiModels(apiKey);
+            console.log('Discovered live Gemini models:', liveModels.slice(0, 6));
+            liveModels.slice(0, 4).forEach(m => {
+              if (!tried.has(m) && !queue.includes(m)) queue.push(m);
+            });
+          }
           continue;
         }
 
@@ -373,13 +454,13 @@ export default async function handler(req, res) {
           return res.status(502).json({
             success: false,
             code: 'GEMINI_AUTH_OR_REQUEST_ERROR',
-            message: `שגיאה בקריאה ל-Gemini API (${result.status}): ${apiMsg}`
+            message: `שגיאה בקריאה ל-Gemini API (${result.status}, ${model}): ${apiMsg}`
           });
         }
 
         return res.status(502).json({
           success: false,
-          message: `שגיאה בשרת הפענוח (${result.status}). נסה שוב.`
+          message: `שגיאה בשרת הפענוח (${result.status}, ${model}): ${apiMsg}`
         });
       }
 
@@ -399,11 +480,11 @@ export default async function handler(req, res) {
       try {
         extractedJson = JSON.parse(textPart);
       } catch {
-        // Strip markdown fences if ever wrapped
         const cleaned = textPart.replace(/^```json\s*/i, '').replace(/```$/i, '').trim();
         extractedJson = JSON.parse(cleaned);
       }
 
+      cachedWorkingModel = model;
       const sanitized = sanitizeParsedData(extractedJson, catalog);
 
       return res.status(200).json({
@@ -413,12 +494,13 @@ export default async function handler(req, res) {
       });
     } catch (err) {
       console.error(`Error calling Gemini (${model}):`, err);
-      lastError = err;
+      lastError = { status: 500, model, message: err?.message || String(err) };
     }
   }
 
-  return res.status(500).json({
+  return res.status(502).json({
     success: false,
-    message: lastError?.message || 'שגיאה פנימית בפענוח ה-Packing List.'
+    code: 'NO_AVAILABLE_MODEL',
+    message: `לא נמצא מודל Gemini זמין עבור מפתח ה-API (נוסו: ${[...tried].join(', ')}). פירוט: ${lastError?.message || '404'}`
   });
 }
