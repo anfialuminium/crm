@@ -19019,20 +19019,13 @@ async function loadInventory() {
             console.warn('⚠️ Inventory transactions table not found or inaccessible. Have you run the SQL?', transRes.error);
         }
 
-        const allProducts = (productsRes.data || []).filter(product => {
-            let showInInventory = true;
-            if (product.show_in_inventory !== undefined && product.show_in_inventory !== null) {
-                showInInventory = product.show_in_inventory;
-            } else if (product.description && product.description.includes('[HIDE_IN_INVENTORY]')) {
-                showInInventory = false;
-            }
-            return showInInventory;
-        });
+        const activeProducts = productsRes.data || [];
         const allStock = stockRes.data || [];
         const recentTransactionsCount = (transRes.data || []).length;
 
         // Build map of incoming stock per (product_id || variation_name) from "נשלח" supplier orders not yet synced
         const incomingMap = new Map();
+        const productsWithIncoming = new Set();
         const incomingOrders = (!incomingOrdersRes.error && Array.isArray(incomingOrdersRes.data)) ? incomingOrdersRes.data : [];
         incomingOrders.forEach(order => {
             if (order.inventory_updated) return;
@@ -19040,9 +19033,10 @@ async function loadInventory() {
             const orderLabel = order.order_number ? `#${order.order_number}` : `#${String(order.order_id || '').slice(0, 6).toUpperCase()}`;
             const etaStr = order.expected_date ? new Date(order.expected_date).toLocaleDateString('he-IL') : '';
             (order.supplier_order_items || []).forEach(item => {
-                const resolved = resolveOrderItemForInventory(item, allProducts);
+                const resolved = resolveOrderItemForInventory(item, activeProducts);
                 if (!resolved.product || !(resolved.quantity > 0)) return;
                 const key = `${resolved.product.product_id}|||${resolved.variation}`;
+                productsWithIncoming.add(resolved.product.product_id);
                 if (!incomingMap.has(key)) {
                     incomingMap.set(key, { qty: 0, details: [] });
                 }
@@ -19052,25 +19046,47 @@ async function loadInventory() {
             });
         });
 
+        const productsWithStock = new Set(
+            allStock
+                .filter(s => parseFloat(s.stock_quantity || 0) !== 0)
+                .map(s => s.product_id)
+        );
+
+        // Include products explicitly marked visible in inventory, OR any active product that has stock / incoming orders
+        const allProducts = activeProducts.filter(product => {
+            let showInInventory = true;
+            if (product.show_in_inventory !== undefined && product.show_in_inventory !== null) {
+                showInInventory = product.show_in_inventory;
+            } else if (product.description && product.description.includes('[HIDE_IN_INVENTORY]')) {
+                showInInventory = false;
+            }
+            return showInInventory || productsWithStock.has(product.product_id) || productsWithIncoming.has(product.product_id);
+        });
+
         // 2. Map stock + incoming orders to products
         inventoryData = allProducts.flatMap(product => {
             const productStock = allStock.filter(s => s.product_id === product.product_id);
             const seenVariations = new Set();
             const rows = [];
 
+            const hasIncomingForProduct = productsWithIncoming.has(product.product_id);
+            const isExplicitlyVisible = product.show_in_inventory !== false && !(product.description && product.description.includes('[HIDE_IN_INVENTORY]'));
+
             if (productStock.length === 0) {
-                const key = `${product.product_id}|||כללי`;
-                const inc = incomingMap.get(key);
-                seenVariations.add('כללי');
-                rows.push({
-                    ...product,
-                    variation_name: 'כללי',
-                    stock_quantity: 0,
-                    incoming_quantity: inc ? inc.qty : 0,
-                    incoming_details: inc ? inc.details : [],
-                    stock_id: null,
-                    is_new: true
-                });
+                const generalKey = `${product.product_id}|||כללי`;
+                const generalInc = incomingMap.get(generalKey);
+                if (isExplicitlyVisible || !hasIncomingForProduct || generalInc) {
+                    seenVariations.add('כללי');
+                    rows.push({
+                        ...product,
+                        variation_name: 'כללי',
+                        stock_quantity: 0,
+                        incoming_quantity: generalInc ? generalInc.qty : 0,
+                        incoming_details: generalInc ? generalInc.details : [],
+                        stock_id: null,
+                        is_new: true
+                    });
+                }
             } else {
                 productStock.forEach(s => {
                     const key = `${product.product_id}|||${s.variation_name}`;
@@ -19111,16 +19127,21 @@ async function loadInventory() {
         // 3. Update summary cards
         updateInventorySummary(inventoryData, recentTransactionsCount);
         
-        // Populate category filter if empty
+        // Refresh category filter options while preserving current selection
         const invCatFilter = document.getElementById('filter-inventory-category');
-        if (invCatFilter && invCatFilter.options.length <= 1) {
-            const categories = [...new Set(allProducts.map(p => p.category).filter(Boolean))].sort();
+        if (invCatFilter) {
+            const currentCat = invCatFilter.value;
+            const categories = [...new Set(allProducts.map(p => p.category).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'he'));
+            invCatFilter.innerHTML = '<option value="">כל הקטגוריות</option>';
             categories.forEach(cat => {
                 const opt = document.createElement('option');
                 opt.value = cat;
                 opt.textContent = cat;
                 invCatFilter.appendChild(opt);
             });
+            if (currentCat && categories.includes(currentCat)) {
+                invCatFilter.value = currentCat;
+            }
         }
 
         // 4. Display
@@ -19441,11 +19462,11 @@ async function updateInventoryStock(productId, variation, amount, type, referenc
     
     if (logError) throw logError;
     
-    // 4. Update main products table total quantity
-    await syncProductTotalStock(productId);
+    // 4. Update main products table total quantity (and auto-enable inventory visibility when stock is added)
+    await syncProductTotalStock(productId, amount > 0);
 }
 
-async function syncProductTotalStock(productId) {
+async function syncProductTotalStock(productId, autoShow = false) {
     const { data, error } = await supabaseClient
         .from('product_stock')
         .select('stock_quantity')
@@ -19454,11 +19475,34 @@ async function syncProductTotalStock(productId) {
     if (error) return;
     
     const total = (data || []).reduce((sum, s) => sum + parseFloat(s.stock_quantity || 0), 0);
+    const updatePayload = { stock_quantity: total };
+
+    const cachedProduct = Array.isArray(products) ? products.find(p => p.product_id === productId) : null;
+    if (autoShow && (total > 0 || (cachedProduct && cachedProduct.show_in_inventory === false))) {
+        if (typeof hasShowInInventoryColumn === 'undefined' || hasShowInInventoryColumn) {
+            updatePayload.show_in_inventory = true;
+        }
+        if (cachedProduct) {
+            cachedProduct.show_in_inventory = true;
+            if (cachedProduct.description && cachedProduct.description.includes('[HIDE_IN_INVENTORY]')) {
+                const cleanDesc = cachedProduct.description.replace(/\s*\[HIDE_IN_INVENTORY\]\s*/g, ' ').trim();
+                updatePayload.description = cleanDesc;
+                cachedProduct.description = cleanDesc;
+            }
+        }
+    }
     
-    await supabaseClient
+    const { error: updateErr } = await supabaseClient
         .from('products')
-        .update({ stock_quantity: total })
+        .update(updatePayload)
         .eq('product_id', productId);
+
+    if (updateErr && updatePayload.show_in_inventory !== undefined) {
+        await supabaseClient
+            .from('products')
+            .update({ stock_quantity: total })
+            .eq('product_id', productId);
+    }
 }
 
 async function loadInventoryTransactions(productId, variation) {

@@ -1868,8 +1868,9 @@ async function loadAccInventory() {
         
         if (stockError) throw stockError;
 
-        // Map products and stock
-        const visibleProducts = products.filter(p => p.show_in_inventory !== false);
+        // Map products and stock (include any product with non-zero stock even if show_in_inventory was false)
+        const stockedIds = new Set((stock || []).filter(s => parseFloat(s.stock_quantity || 0) !== 0).map(s => s.product_id));
+        const visibleProducts = products.filter(p => p.show_in_inventory !== false || stockedIds.has(p.product_id));
         const inventory = visibleProducts.map(p => {
             const pStock = stock.filter(s => s.product_id === p.product_id);
             if (pStock.length === 0) {
