@@ -941,6 +941,10 @@
                     <div class="action-header">
                         <h2 class="section-title" style="margin-bottom: 0;"><svg class="section-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12V7H5a2 2 0 0 1 0-4h14v4"></path><path d="M3 5v14a2 2 0 0 0 2 2h16v-5"></path><path d="M18 12a2 2 0 0 0 0 4h4v-4Z"></path></svg> הזמנות רכש מספקים</h2>
                         <div class="action-buttons">
+                             <button type="button" class="btn btn-info" onclick="openPackingListModal('order')" title="טעינת Packing List מהספק (PDF / Excel / תמונה)">
+                                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="margin-left: 5px;"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><path d="M12 18v-6"></path><path d="M9 15l3-3 3 3"></path></svg>
+                                טעינת Packing List
+                            </button>
                              <button type="button" class="btn btn-primary" onclick="openSupplierOrderModal()">
                                 הזמנה חדשה
                             </button>
@@ -1080,6 +1084,10 @@
                             ניהול מלאי
                         </h2>
                         <div class="action-buttons">
+                            <button type="button" class="btn btn-primary pl-trigger-btn" onclick="openPackingListModal('receive')" title="טעינת Packing List מספק (PDF / Excel / תמונה) לעדכון מלאי או הזמנת רכש">
+                                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="margin-left: 5px;"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><path d="M12 18v-6"></path><path d="M9 15l3-3 3 3"></path></svg>
+                                טעינת Packing List
+                            </button>
                             <button class="btn btn-success" onclick="exportInventory()" title="ייצוא ל-Excel">
                                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="margin-left: 5px;"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
                                 ייצא
@@ -1105,10 +1113,14 @@
                     </div>
 
                     <!-- Inventory Summary Cards -->
-                    <div class="form-grid" style="grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 1.5rem; margin-bottom: 2rem;">
+                    <div class="form-grid" style="grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 1.25rem; margin-bottom: 2rem;">
                         <div class="summary-card" style="background: linear-gradient(135deg, #6366f1 0%, #4f46e5 100%);">
                             <div class="summary-label">סה"כ פריטים במלאי</div>
                             <div class="summary-value" id="inv-total-items">0</div>
+                        </div>
+                        <div class="summary-card" style="background: linear-gradient(135deg, #0ea5e9 0%, #0284c7 100%); cursor: pointer;" onclick="filterInventoryByIncoming()" title="לחץ לסינון מוצרים עם מלאי בדרך">
+                            <div class="summary-label">פריטים בדרך (הזמנות שנשלחו)</div>
+                            <div class="summary-value" id="inv-incoming-items">0</div>
                         </div>
                         <div class="summary-card" style="background: linear-gradient(135deg, #f59e0b 0%, #d97706 100%);">
                             <div class="summary-label">פריטים במלאי נמוך</div>
@@ -1141,6 +1153,7 @@
                             <select id="filter-inventory-status" class="form-select" onchange="filterInventory()">
                                 <option value="">הכל</option>
                                 <option value="instock">במלאי</option>
+                                <option value="incoming">מלאי בדרך</option>
                                 <option value="lowstock">מלאי נמוך</option>
                                 <option value="outofstock">אזל מהמלאי</option>
                             </select>
@@ -2481,12 +2494,219 @@
         </div>
     </div>
 
+    <!-- Packing List Import Modal -->
+    <div id="packing-list-modal" class="modal">
+        <div class="modal-content packing-list-modal-content">
+            <div class="modal-header">
+                <h2 style="display: flex; align-items: center; gap: 0.75rem; text-wrap: balance;">
+                    <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="color: var(--primary-color); flex-shrink: 0;">
+                        <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+                        <polyline points="14 2 14 8 20 8"></polyline>
+                        <path d="M12 18v-6"></path>
+                        <path d="M9 15l3-3 3 3"></path>
+                    </svg>
+                    טעינת Packing List מספק
+                </h2>
+                <button type="button" class="modal-close" onclick="closePackingListModal()" aria-label="סגור">&times;</button>
+            </div>
+
+            <div class="pl-modal-body">
+                <!-- Step Indicator -->
+                <div class="pl-steps-bar" aria-label="שלבי תהליך">
+                    <div class="pl-step-pill active" id="pl-step-pill-1">
+                        <span class="pl-step-num">1</span>
+                        <span>העלאת קובץ ובחירת אופן קליטה</span>
+                    </div>
+                    <div class="pl-step-divider"></div>
+                    <div class="pl-step-pill" id="pl-step-pill-2">
+                        <span class="pl-step-num">2</span>
+                        <span>אימות, מיפוי מוצרים ואישור</span>
+                    </div>
+                </div>
+
+                <!-- STEP 1: Upload & Mode Selection -->
+                <div id="pl-step-upload">
+                    <div class="pl-mode-section">
+                        <label class="form-label" style="margin-bottom: 0.6rem; display: block; font-weight: 600;">מה לבצע לאחר אישור ה-Packing List?</label>
+                        <div class="pl-mode-grid">
+                            <button type="button" class="pl-mode-card active" id="pl-mode-receive" onclick="setPackingListMode('receive')">
+                                <div class="pl-mode-icon pl-mode-icon-receive">
+                                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"></path><polyline points="3.27 6.96 12 12.01 20.73 6.96"></polyline><line x1="12" y1="22.08" x2="12" y2="12"></line></svg>
+                                </div>
+                                <div class="pl-mode-text">
+                                    <div class="pl-mode-title">קליטה מיידית למלאי</div>
+                                    <div class="pl-mode-desc">הסחורה כבר הגיעה למחסן — מוסיף מיד למלאי בפועל ומתעד בהיסטוריה (וגם יוצר הזמנת רכש בסטטוס "התקבל" אם נבחר ספק).</div>
+                                </div>
+                            </button>
+
+                            <button type="button" class="pl-mode-card" id="pl-mode-order" onclick="setPackingListMode('order')">
+                                <div class="pl-mode-icon pl-mode-icon-order">
+                                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="1" y="3" width="15" height="13"></rect><polygon points="16 8 20 8 23 11 23 16 16 16 16 8"></polygon><circle cx="5.5" cy="18.5" r="2.5"></circle><circle cx="18.5" cy="18.5" r="2.5"></circle></svg>
+                                </div>
+                                <div class="pl-mode-text">
+                                    <div class="pl-mode-title">שמירה כהזמנת רכש (בדרך / נשלח)</div>
+                                    <div class="pl-mode-desc">המכולה עדיין בדרך — שומר כהזמנת רכש בסטטוס "נשלח", מציג את הכמויות כ"בדרך" במלאי, ולקליטה בלחיצה כשתגיע.</div>
+                                </div>
+                            </button>
+                        </div>
+                    </div>
+
+                    <div class="pl-pre-supplier-row">
+                        <div class="form-group" style="margin-bottom: 0; flex: 1;">
+                            <label class="form-label" for="pl-pre-supplier-select">ספק (אופציונלי — ניתן להשאיר לזיהוי אוטומטי מהמסמך)</label>
+                            <select id="pl-pre-supplier-select" class="form-select">
+                                <option value="">זיהוי אוטומטי מה-Packing List</option>
+                            </select>
+                        </div>
+                    </div>
+
+                    <!-- Drag & Drop Upload Zone -->
+                    <div id="pl-dropzone" class="pl-dropzone" onclick="document.getElementById('pl-file-input').click()" role="button" tabindex="0">
+                        <input type="file" id="pl-file-input" accept=".pdf,.xlsx,.xls,.csv,.png,.jpg,.jpeg,.webp" style="display: none;" onchange="handlePackingListFileSelect(event)">
+                        <div class="pl-dropzone-icon">
+                            <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                                <polyline points="17 8 12 3 7 8"></polyline>
+                                <line x1="12" y1="3" x2="12" y2="15"></line>
+                            </svg>
+                        </div>
+                        <div class="pl-dropzone-title">גרור לכאן Packing List או לחץ לבחירת קובץ</div>
+                        <div class="pl-dropzone-sub">תומך ב-PDF (כולל תמונות, סינית/אנגלית וקרטונים מעורבים), Excel (`.xlsx`, `.xls`, `.csv`) או צילום מסך</div>
+                        <div class="pl-dropzone-badges">
+                            <span class="pl-file-badge">PDF</span>
+                            <span class="pl-file-badge">Excel</span>
+                            <span class="pl-file-badge">PNG / JPG</span>
+                        </div>
+                    </div>
+
+                    <div id="pl-upload-error" class="pl-inline-error hidden"></div>
+                </div>
+
+                <!-- LOADING STATE -->
+                <div id="pl-step-loading" class="pl-loading-state hidden">
+                    <div class="spinner" style="margin: 0 auto 1.25rem;"></div>
+                    <h3 id="pl-loading-title" style="margin-bottom: 0.4rem; color: var(--text-primary);">מפענח את ה-Packing List...</h3>
+                    <p id="pl-loading-subtitle" style="color: var(--text-secondary); font-size: 0.95rem; text-wrap: pretty;">מאחד קרטונים זהים, מפצל קרטונים מעורבים, מזהה צבעים ומתאים לקטלוג המוצרים שלך</p>
+                </div>
+
+                <!-- STEP 2: Review, Map & Confirm -->
+                <div id="pl-step-review" class="hidden">
+                    <!-- Top Action Mode Bar inside Step 2 -->
+                    <div class="pl-review-topbar">
+                        <div class="pl-review-mode-switch">
+                            <span class="pl-review-mode-label">אופן שמירה:</span>
+                            <div class="pl-segmented-control" role="group">
+                                <button type="button" class="pl-seg-btn active" id="pl-seg-receive" onclick="setPackingListMode('receive')">קליטה מיידית למלאי</button>
+                                <button type="button" class="pl-seg-btn" id="pl-seg-order" onclick="setPackingListMode('order')">הזמנת רכש (בדרך / נשלח)</button>
+                            </div>
+                        </div>
+                        <button type="button" class="btn btn-secondary btn-sm pl-btn-press" onclick="resetPackingListToUpload()">
+                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="margin-left: 4px;"><polyline points="1 4 1 10 7 10"></polyline><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"></path></svg>
+                            העלה קובץ אחר
+                        </button>
+                    </div>
+
+                    <!-- Document Metadata Panel -->
+                    <div class="pl-meta-panel">
+                        <div class="pl-meta-grid">
+                            <div class="form-group" style="margin-bottom: 0;">
+                                <label class="form-label" for="pl-review-supplier">ספק במערכת <span id="pl-supplier-required-star" style="color: var(--error-color); display: none;">*</span></label>
+                                <select id="pl-review-supplier" class="form-select" onchange="onPackingListSupplierChanged()">
+                                    <option value="">-- ללא שיוך ספק --</option>
+                                </select>
+                                <div id="pl-detected-shipper-hint" class="pl-field-hint"></div>
+                            </div>
+                            <div class="form-group" style="margin-bottom: 0;">
+                                <label class="form-label" for="pl-meta-invoice">מס׳ חשבונית (Invoice)</label>
+                                <input type="text" id="pl-meta-invoice" class="form-input pl-num" dir="ltr" placeholder="INV-...">
+                            </div>
+                            <div class="form-group" style="margin-bottom: 0;">
+                                <label class="form-label" for="pl-meta-po">מס׳ הזמנה (PO No.)</label>
+                                <input type="text" id="pl-meta-po" class="form-input pl-num" dir="ltr" placeholder="PO-...">
+                            </div>
+                            <div class="form-group" style="margin-bottom: 0;">
+                                <label class="form-label" for="pl-meta-date" id="pl-meta-date-label">תאריך מסמך / קליטה</label>
+                                <input type="date" id="pl-meta-date" class="form-input pl-num">
+                            </div>
+                            <div class="form-group hidden" id="pl-expected-date-group" style="margin-bottom: 0;">
+                                <label class="form-label" for="pl-meta-expected-date">צפי הגעה למחסן</label>
+                                <input type="date" id="pl-meta-expected-date" class="form-input pl-num">
+                            </div>
+                        </div>
+
+                        <div class="pl-logistics-strip" id="pl-logistics-strip"></div>
+
+                        <!-- Receive-mode option to also create a received PO -->
+                        <div id="pl-create-received-order-wrap" class="pl-checkbox-inline">
+                            <label class="pl-check-label">
+                                <input type="checkbox" id="pl-also-create-order" checked>
+                                <span>צור גם תיעוד ב״הזמנות רכש״ בסטטוס <strong>התקבל</strong> (מומלץ כאשר נבחר ספק — שומר סנכרון מלא עם המלאי)</span>
+                            </label>
+                        </div>
+                    </div>
+
+                    <!-- Math Verification & Warnings Banner -->
+                    <div id="pl-math-banner" class="pl-check-banner hidden"></div>
+                    <div id="pl-ai-warnings" class="pl-warnings-box hidden"></div>
+
+                    <!-- Table Header Actions -->
+                    <div class="pl-items-toolbar">
+                        <div class="pl-items-toolbar-right">
+                            <h3 style="margin: 0; font-size: 1.05rem;">פריטים שזוהו למיפוי (<span id="pl-items-count" class="pl-num">0</span>)</h3>
+                            <label class="pl-check-label" style="font-size: 0.85rem; color: var(--text-secondary);">
+                                <input type="checkbox" id="pl-remember-mappings" checked>
+                                <span>שמור התאמות מוצרים לפעמים הבאות</span>
+                            </label>
+                        </div>
+                        <button type="button" class="btn btn-secondary btn-sm pl-btn-press" onclick="addManualPackingListRow()">
+                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="margin-left: 4px;"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
+                            הוסף שורה ידנית
+                        </button>
+                    </div>
+
+                    <!-- Parsed Items Mapping Table -->
+                    <div class="table-responsive pl-table-wrap">
+                        <table class="items-table pl-table">
+                            <thead>
+                                <tr>
+                                    <th style="width: 38px; text-align: center;" title="כלול בקליטה">
+                                        <input type="checkbox" id="pl-select-all" checked onchange="toggleAllPackingListRows(this.checked)">
+                                    </th>
+                                    <th style="min-width: 210px;">תיאור ב-Packing List</th>
+                                    <th style="min-width: 220px;">מוצר במערכת (CRM)</th>
+                                    <th style="min-width: 115px;">צבע</th>
+                                    <th style="min-width: 95px;">מידה / וריאציה</th>
+                                    <th style="min-width: 135px; text-align: center;">כמות לעדכון</th>
+                                    <th class="pl-price-col hidden" style="min-width: 95px; text-align: center;">מחיר יח׳</th>
+                                    <th style="width: 44px; text-align: center;"></th>
+                                </tr>
+                            </thead>
+                            <tbody id="pl-items-tbody"></tbody>
+                        </table>
+                    </div>
+
+                    <!-- Footer Summary & Submit -->
+                    <div class="pl-review-footer">
+                        <div class="pl-footer-summary" id="pl-footer-summary"></div>
+                        <div class="pl-footer-actions">
+                            <button type="button" class="btn btn-secondary pl-btn-press" onclick="closePackingListModal()">ביטול</button>
+                            <button type="button" class="btn btn-primary pl-btn-press" id="pl-confirm-btn" onclick="confirmPackingListImport()">
+                                קלוט למלאי
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
     <!-- Image Preview Modal -->
     <div id="image-preview-modal" class="image-preview-modal" onclick="closeImageModal()">
         <span class="image-preview-close">&times;</span>
         <img id="image-preview-img" src="" alt="Product Preview">
     </div>
 
-    <script src="app.js?v=2.11"></script>
+    <script src="app.js?v=2.12"></script>
+    <script src="packing-list.js?v=1.0"></script>
 </body>
 </html>

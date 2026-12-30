@@ -15156,7 +15156,8 @@ function renderSupplierOrdersList(list) {
                                     ${o.is_paid ? '<span class="badge badge-won" style="font-size: 0.75rem; padding: 2px 6px;">שולם</span>' : ''}
                                 </div>
                             </td>
-                            <td>
+                            <td style="white-space: nowrap;">
+                                ${o.order_status === 'נשלח' && !o.inventory_updated ? `<button class="btn btn-sm btn-success" onclick="receiveSupplierOrderToInventory('${o.order_id}')" title="סמן כהתקבל וקלוט למלאי">${APP_ICONS.CHECK_CIRCLE}</button>` : ''}
                                 <button class="btn btn-sm btn-info" onclick="viewSupplierOrder('${o.order_id}', '${o.supplier_id}')" title="צפה">${APP_ICONS.EYE}</button>
                                 <button class="btn btn-sm btn-secondary" onclick="openSupplierOrderModal('${o.order_id}')" title="ערוך">${APP_ICONS.EDIT}</button>
                                 <button class="btn btn-sm btn-danger" onclick="deleteSupplierOrder('${o.order_id}')" title="מחק">${APP_ICONS.TRASH}</button>
@@ -16337,6 +16338,16 @@ async function saveSupplierOrder(event) {
     
     try {
         let savedOrderId = orderId;
+        let wasInventoryUpdated = false;
+
+        if (orderId) {
+            const { data: existingOrder } = await supabaseClient
+                .from('supplier_orders')
+                .select('inventory_updated')
+                .eq('order_id', orderId)
+                .single();
+            wasInventoryUpdated = Boolean(existingOrder?.inventory_updated);
+        }
         
         const performSave = async (data) => {
             if (orderId) {
@@ -16437,21 +16448,34 @@ async function saveSupplierOrder(event) {
         
         showAlert('הזמנה נשמרה בהצלחה', 'success');
         
-        // Automated Stock Update: If status is "התקבל", increment stock
-        if (orderData.order_status === 'התקבל') {
+        // Automated Stock Update: If status is "התקבל" and not already synced, increment stock once
+        if (orderData.order_status === 'התקבל' && !wasInventoryUpdated) {
             const receiptDate = orderData.expected_date ? new Date(orderData.expected_date).toLocaleDateString('he-IL') : new Date().toLocaleDateString('he-IL');
+            let syncedAny = false;
             for (const item of currentOrderItems) {
-                const product = products.find(p => p.sku === item.sku);
+                const baseDesc = (item.description || '').split(' (')[0].trim();
+                const product = products.find(p =>
+                    (item.product_id && p.product_id === item.product_id) ||
+                    (item.sku && item.sku.trim() && p.sku === item.sku.trim()) ||
+                    (baseDesc && p.product_name === baseDesc)
+                );
                 if (product) {
                     const variation = (item.color || item.size) ? `${item.color || ''} ${item.size || ''}`.trim() : 'כללי';
                     const qty = (parseFloat(item.quantity) || 0) * (parseFloat(item.cartons) || 1);
                     await updateInventoryStock(product.product_id, variation, qty, 'purchase', savedOrderId, `הזמנה שהתקבלה ב-${receiptDate}, מאת ${supplierName}`);
+                    syncedAny = true;
                 }
+            }
+            if (syncedAny) {
+                await supabaseClient.from('supplier_orders').update({ inventory_updated: true }).eq('order_id', savedOrderId);
             }
         }
 
         closeSupplierOrderModal();
         loadSupplierOrders();
+        if (typeof loadInventory === 'function' && inventoryData && inventoryData.length > 0) {
+            loadInventory();
+        }
         
     } catch (e) {
         console.error(e);
@@ -18853,18 +18877,138 @@ let inventoryData = [];
 let batchReleaseItems = [];
 let currentInventorySort = { field: 'name', asc: true };
 
+// Helper to resolve a supplier_order_item back to a catalog product + normalized variation
+function resolveOrderItemForInventory(item, catalogList) {
+    const cleanDesc = (item.description || '').replace(/\s\[[^\]]+\]$/, '').trim();
+    const detailsMatch = cleanDesc.match(/(.*)\s\((.+)\)$/);
+    const baseName = detailsMatch ? detailsMatch[1].trim() : cleanDesc;
+
+    let variation = 'כללי';
+    if (detailsMatch) {
+        const parts = detailsMatch[2].split(',').map(s => s.trim()).filter(Boolean);
+        if (parts.length > 0) variation = parts.join(' ');
+    } else if (item.size) {
+        variation = String(item.size).trim();
+    }
+
+    const product = (catalogList || products || []).find(p =>
+        (item.sku && item.sku.trim() && p.sku === item.sku.trim()) ||
+        (baseName && p.product_name === baseName)
+    );
+
+    return {
+        product,
+        variation: variation || 'כללי',
+        quantity: parseFloat(item.quantity || 0)
+    };
+}
+
+// One-click receive a "נשלח" (incoming) supplier order directly into live inventory
+async function receiveSupplierOrderToInventory(orderId) {
+    try {
+        if (!Array.isArray(products) || products.length === 0) await loadProducts();
+
+        const [{ data: order, error: orderErr }, { data: items, error: itemsErr }] = await Promise.all([
+            supabaseClient
+                .from('supplier_orders')
+                .select('*, suppliers(supplier_name)')
+                .eq('order_id', orderId)
+                .single(),
+            supabaseClient
+                .from('supplier_order_items')
+                .select('*')
+                .eq('order_id', orderId)
+        ]);
+
+        if (orderErr) throw orderErr;
+        if (itemsErr) throw itemsErr;
+
+        if (order.inventory_updated) {
+            Swal.fire('כבר נקלט', 'הזמנה זו כבר נקלטה בעבר למלאי.', 'info');
+            return;
+        }
+
+        const resolved = (items || []).map(it => ({
+            raw: it,
+            ...resolveOrderItemForInventory(it, products)
+        }));
+        const matched = resolved.filter(r => r.product && r.quantity > 0);
+        const unmatchedCount = resolved.length - matched.length;
+        const supplierName = order.suppliers?.supplier_name || 'ספק';
+        const orderLabel = order.order_number ? `#${order.order_number}` : `#${order.order_id.slice(0, 6).toUpperCase()}`;
+
+        const previewLines = matched.slice(0, 8).map(r =>
+            `• ${r.product.product_name}${r.variation !== 'כללי' ? ` (${r.variation})` : ''}: +${r.quantity.toLocaleString()}`
+        ).join('\n');
+        const extraNote = matched.length > 8 ? `\n...ועוד ${matched.length - 8} פריטים` : '';
+        const unmatchedNote = unmatchedCount > 0 ? `\n\n⚠️ ${unmatchedCount} פריטים ללא התאמה לקטלוג ידולגו.` : '';
+
+        const { isConfirmed } = await Swal.fire({
+            title: `קליטת הזמנה ${orderLabel} למלאי`,
+            html: `<div style="text-align:right; white-space:pre-line; font-size:0.95rem;">הזמנה מאת <strong>${supplierName}</strong> תעבור לסטטוס "התקבל" והכמויות הבאות יתווספו למלאי:\n\n${previewLines}${extraNote}${unmatchedNote}</div>`,
+            icon: 'question',
+            showCancelButton: true,
+            confirmButtonText: 'כן, קלוט למלאי',
+            cancelButtonText: 'ביטול',
+            confirmButtonColor: '#10b981'
+        });
+
+        if (!isConfirmed) return;
+
+        Swal.fire({
+            title: 'קולט הזמנה למלאי...',
+            allowOutsideClick: false,
+            didOpen: () => Swal.showLoading()
+        });
+
+        const receiptDate = new Date().toLocaleDateString('he-IL');
+        for (const entry of matched) {
+            await updateInventoryStock(
+                entry.product.product_id,
+                entry.variation,
+                entry.quantity,
+                'purchase',
+                order.order_id,
+                `הזמנה ${orderLabel} שהתקבלה ב-${receiptDate}, מאת ${supplierName}`
+            );
+        }
+
+        const { error: updateErr } = await supabaseClient
+            .from('supplier_orders')
+            .update({ order_status: 'התקבל', inventory_updated: true })
+            .eq('order_id', order.order_id);
+
+        if (updateErr) throw updateErr;
+
+        logAction('update', 'supplier_order', order.order_id, `הזמנת רכש - ${supplierName} (${orderLabel})`, `נקלטה למלאי (${matched.length} פריטים)`);
+
+        await Promise.all([
+            loadSupplierOrders(),
+            loadInventory()
+        ]);
+
+        Swal.fire('נקלט בהצלחה!', `הזמנה ${orderLabel} עברה לסטטוס "התקבל" ו-${matched.length} פריטים נוספו למלאי.`, 'success');
+    } catch (e) {
+        console.error('❌ Receive order to inventory failed:', e);
+        Swal.fire('שגיאה בקליטת ההזמנה', e.message || 'אירעה שגיאה', 'error');
+    }
+}
+
 async function loadInventory() {
     const container = document.getElementById('inventory-list-container');
     if (container) container.innerHTML = '<div class="spinner"></div>';
 
     try {
-        // 1. Fetch products and current stock in parallel
-        const [productsRes, stockRes, transRes] = await Promise.all([
+        // 1. Fetch products, current stock, monthly transactions, and open "נשלח" incoming orders in parallel
+        const [productsRes, stockRes, transRes, incomingOrdersRes] = await Promise.all([
             supabaseClient.from('products').select('*').eq('active', true),
             supabaseClient.from('product_stock').select('*'),
             supabaseClient.from('inventory_transactions')
                 .select('*')
-                .gte('created_at', new Date(new Date().getFullYear(), new Date().getMonth(), 1).toISOString())
+                .gte('created_at', new Date(new Date().getFullYear(), new Date().getMonth(), 1).toISOString()),
+            supabaseClient.from('supplier_orders')
+                .select('order_id, order_number, expected_date, suppliers(supplier_name), supplier_order_items(*)')
+                .eq('order_status', 'נשלח')
         ]);
 
         if (productsRes.error) throw productsRes.error;
@@ -18886,29 +19030,80 @@ async function loadInventory() {
         const allStock = stockRes.data || [];
         const recentTransactionsCount = (transRes.data || []).length;
 
-        // 2. Map stock to products
+        // Build map of incoming stock per (product_id || variation_name) from "נשלח" supplier orders
+        const incomingMap = new Map();
+        const incomingOrders = (!incomingOrdersRes.error && Array.isArray(incomingOrdersRes.data)) ? incomingOrdersRes.data : [];
+        incomingOrders.forEach(order => {
+            const supplierName = order.suppliers?.supplier_name || 'ספק';
+            const orderLabel = order.order_number ? `#${order.order_number}` : `#${String(order.order_id || '').slice(0, 6).toUpperCase()}`;
+            const etaStr = order.expected_date ? new Date(order.expected_date).toLocaleDateString('he-IL') : '';
+            (order.supplier_order_items || []).forEach(item => {
+                const resolved = resolveOrderItemForInventory(item, allProducts);
+                if (!resolved.product || !(resolved.quantity > 0)) return;
+                const key = `${resolved.product.product_id}|||${resolved.variation}`;
+                if (!incomingMap.has(key)) {
+                    incomingMap.set(key, { qty: 0, details: [] });
+                }
+                const entry = incomingMap.get(key);
+                entry.qty = Math.round((entry.qty + resolved.quantity) * 100) / 100;
+                entry.details.push(`${orderLabel} (${supplierName}${etaStr ? `, צפי ${etaStr}` : ''}): +${resolved.quantity}`);
+            });
+        });
+
+        // 2. Map stock + incoming orders to products
         inventoryData = allProducts.flatMap(product => {
             const productStock = allStock.filter(s => s.product_id === product.product_id);
-            
+            const seenVariations = new Set();
+            const rows = [];
+
             if (productStock.length === 0) {
-                // If no stock record exists, show as 0 with "כללי" variation
-                return [{
+                const key = `${product.product_id}|||כללי`;
+                const inc = incomingMap.get(key);
+                seenVariations.add('כללי');
+                rows.push({
                     ...product,
                     variation_name: 'כללי',
                     stock_quantity: 0,
+                    incoming_quantity: inc ? inc.qty : 0,
+                    incoming_details: inc ? inc.details : [],
                     stock_id: null,
                     is_new: true
-                }];
+                });
+            } else {
+                productStock.forEach(s => {
+                    const key = `${product.product_id}|||${s.variation_name}`;
+                    const inc = incomingMap.get(key);
+                    seenVariations.add(s.variation_name);
+                    rows.push({
+                        ...product,
+                        variation_name: s.variation_name,
+                        stock_quantity: parseFloat(s.stock_quantity || 0),
+                        incoming_quantity: inc ? inc.qty : 0,
+                        incoming_details: inc ? inc.details : [],
+                        stock_id: s.stock_id,
+                        updated_at: s.updated_at,
+                        is_new: false
+                    });
+                });
             }
-            
-            return productStock.map(s => ({
-                ...product,
-                variation_name: s.variation_name,
-                stock_quantity: parseFloat(s.stock_quantity || 0),
-                stock_id: s.stock_id,
-                updated_at: s.updated_at,
-                is_new: false
-            }));
+
+            // Include incoming variations that don't have a product_stock row yet
+            incomingMap.forEach((inc, key) => {
+                const [pid, variationName] = key.split('|||');
+                if (pid === product.product_id && !seenVariations.has(variationName)) {
+                    rows.push({
+                        ...product,
+                        variation_name: variationName,
+                        stock_quantity: 0,
+                        incoming_quantity: inc.qty,
+                        incoming_details: inc.details,
+                        stock_id: null,
+                        is_new: true
+                    });
+                }
+            });
+
+            return rows;
         });
 
         // 3. Update summary cards
@@ -18938,15 +19133,26 @@ async function loadInventory() {
     }
 }
 
+function filterInventoryByIncoming() {
+    const statusSelect = document.getElementById('filter-inventory-status');
+    if (statusSelect) {
+        statusSelect.value = statusSelect.value === 'incoming' ? '' : 'incoming';
+        filterInventory();
+    }
+}
+
 function updateInventorySummary(data, transactionsCount) {
     const totalItems = data.reduce((sum, item) => sum + (item.stock_quantity > 0 ? 1 : 0), 0);
+    const incomingItems = data.filter(item => (item.incoming_quantity || 0) > 0).length;
     const lowStockItems = data.filter(item => item.stock_quantity > 0 && item.stock_quantity < 5).length;
 
     const totalEl = document.getElementById('inv-total-items');
+    const incomingEl = document.getElementById('inv-incoming-items');
     const lowEl = document.getElementById('inv-low-stock');
     const transEl = document.getElementById('inv-monthly-transactions');
 
     if (totalEl) totalEl.textContent = totalItems;
+    if (incomingEl) incomingEl.textContent = incomingItems;
     if (lowEl) lowEl.textContent = lowStockItems;
     if (transEl) transEl.textContent = transactionsCount;
 }
@@ -18993,6 +19199,7 @@ function filterInventory() {
         
         let matchesStatus = true;
         if (status === 'instock') matchesStatus = item.stock_quantity > 0;
+        else if (status === 'incoming') matchesStatus = (item.incoming_quantity || 0) > 0;
         else if (status === 'lowstock') matchesStatus = item.stock_quantity > 0 && item.stock_quantity < 5;
         else if (status === 'outofstock') matchesStatus = item.stock_quantity <= 0;
 
@@ -19069,9 +19276,15 @@ function displayInventoryList(data) {
                 <td><span class="badge badge-secondary">${item.category || 'אחר'}</span></td>
                 <td><span style="color: var(--text-secondary);">${item.variation_name}</span></td>
                 <td>
-                    <span class="badge ${stockStatusClass}" style="font-size: 1.1rem; padding: 0.5rem 1rem; min-width: 60px; text-align: center;">
-                        ${item.stock_quantity.toLocaleString()} ${(item.category === 'מברשות') ? (item.stock_quantity === 1 ? "קרטון" : "קרטונים") : (item.unit || "יח'")}
-                    </span>
+                    <div style="display: flex; flex-direction: column; align-items: flex-start;">
+                        <span class="badge ${stockStatusClass}" style="font-size: 1.1rem; padding: 0.5rem 1rem; min-width: 60px; text-align: center; font-variant-numeric: tabular-nums;">
+                            ${item.stock_quantity.toLocaleString()} ${(item.category === 'מברשות') ? (item.stock_quantity === 1 ? "קרטון" : "קרטונים") : (item.unit || "יח'")}
+                        </span>
+                        ${item.incoming_quantity > 0 ? `
+                        <span class="pl-incoming-pill" title="${(item.incoming_details || []).join(' | ').replace(/"/g, '&quot;')}">
+                            +${item.incoming_quantity.toLocaleString()} בדרך
+                        </span>` : ''}
+                    </div>
                 </td>
                 <td style="font-size: 0.85rem; color: var(--text-tertiary);">${lastUpdate}</td>
                 <td>
@@ -19809,16 +20022,11 @@ async function retroactiveInventorySync() {
             if (itemsError) continue;
 
             for (const item of items) {
-                // Fuzzy match product by SKU or Description
-                const product = products.find(p => p.sku === item.sku || (item.description && p.product_name === item.description.split(' (')[0]));
-                if (product) {
-                    let variation = 'כללי';
-                    const match = item.description.match(/\(([^)]+)\)/);
-                    if (match) variation = match[1].trim();
-                    
+                const resolved = resolveOrderItemForInventory(item, products);
+                if (resolved.product && resolved.quantity > 0) {
                     const receiptDate = order.expected_date ? new Date(order.expected_date).toLocaleDateString('he-IL') : 'לא ידוע';
                     const supplierName = order.suppliers?.supplier_name || 'לא ידוע';
-                    await updateInventoryStock(product.product_id, variation, parseFloat(item.quantity || 0), 'purchase', order.order_id, `הזמנה שהתקבלה ב-${receiptDate}, מאת ${supplierName}`);
+                    await updateInventoryStock(resolved.product.product_id, resolved.variation, resolved.quantity, 'purchase', order.order_id, `הזמנה שהתקבלה ב-${receiptDate}, מאת ${supplierName}`);
                     itemsProcessed++;
                 }
             }

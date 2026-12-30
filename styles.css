@@ -4556,6 +4556,619 @@ body.blur-sensitive-data #global-search-input::placeholder {
     font-size: 0.9rem;
 }
 
+/* ============================================
+   Packing List Import Modal & Incoming Stock
+   ============================================ */
+
+.packing-list-modal-content {
+    max-width: 1180px;
+    width: 96%;
+    border-radius: 16px;
+}
+
+.pl-modal-body {
+    display: flex;
+    flex-direction: column;
+    gap: 1.25rem;
+}
+
+.pl-num {
+    font-variant-numeric: tabular-nums;
+}
+
+.pl-btn-press {
+    transition-property: transform, background-color, border-color, box-shadow;
+    transition-duration: 150ms;
+    transition-timing-function: cubic-bezier(0.2, 0, 0, 1);
+}
+
+.pl-btn-press:active {
+    transform: scale(0.96);
+}
+
+/* Step indicator */
+.pl-steps-bar {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    padding: 0.75rem 1rem;
+    background: var(--bg-secondary);
+    border: 1px solid var(--border-color);
+    border-radius: 12px;
+}
+
+.pl-step-pill {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    font-size: 0.9rem;
+    font-weight: 500;
+    color: var(--text-tertiary);
+}
+
+.pl-step-pill.active {
+    color: var(--primary-dark);
+    font-weight: 600;
+}
+
+.pl-step-pill.completed {
+    color: #059669;
+}
+
+.pl-step-num {
+    width: 24px;
+    height: 24px;
+    border-radius: 50%;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 0.8rem;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    background: var(--border-color);
+    color: var(--text-secondary);
+    flex-shrink: 0;
+}
+
+.pl-step-pill.active .pl-step-num {
+    background: var(--primary-color);
+    color: white;
+}
+
+.pl-step-pill.completed .pl-step-num {
+    background: #10b981;
+    color: white;
+}
+
+.pl-step-divider {
+    flex: 1;
+    height: 1px;
+    background: var(--border-color);
+}
+
+/* Mode selector cards */
+.pl-mode-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.85rem;
+}
+
+.pl-mode-card {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.85rem;
+    text-align: right;
+    padding: 1rem;
+    background: white;
+    border: 1.5px solid var(--border-color);
+    border-radius: 12px;
+    cursor: pointer;
+    font-family: inherit;
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+    transition-property: transform, border-color, background-color, box-shadow;
+    transition-duration: 160ms;
+    transition-timing-function: cubic-bezier(0.2, 0, 0, 1);
+}
+
+.pl-mode-card:hover {
+    border-color: #93c5fd;
+    background: #f8fafc;
+}
+
+.pl-mode-card:active {
+    transform: scale(0.96);
+}
+
+.pl-mode-card.active {
+    border-color: var(--primary-color);
+    background: #eff6ff;
+    box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
+}
+
+.pl-mode-icon {
+    width: 40px;
+    height: 40px;
+    border-radius: 8px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+}
+
+.pl-mode-icon-receive {
+    background: #dcfce7;
+    color: #047857;
+}
+
+.pl-mode-icon-order {
+    background: #e0f2fe;
+    color: #0369a1;
+}
+
+.pl-mode-title {
+    font-weight: 700;
+    font-size: 0.98rem;
+    color: var(--text-primary);
+    margin-bottom: 0.2rem;
+}
+
+.pl-mode-desc {
+    font-size: 0.84rem;
+    color: var(--text-secondary);
+    line-height: 1.45;
+    text-wrap: pretty;
+}
+
+.pl-pre-supplier-row {
+    display: flex;
+    gap: 1rem;
+    margin-top: 1rem;
+    margin-bottom: 1rem;
+}
+
+/* Dropzone */
+.pl-dropzone {
+    border: 2px dashed #94a3b8;
+    border-radius: 12px;
+    padding: 2.25rem 1.5rem;
+    text-align: center;
+    background: #f8fafc;
+    cursor: pointer;
+    transition-property: border-color, background-color, transform;
+    transition-duration: 180ms;
+    transition-timing-function: cubic-bezier(0.2, 0, 0, 1);
+}
+
+.pl-dropzone:hover,
+.pl-dropzone.dragover {
+    border-color: var(--primary-color);
+    background: #eff6ff;
+}
+
+.pl-dropzone-icon {
+    width: 60px;
+    height: 60px;
+    margin: 0 auto 0.85rem;
+    border-radius: 12px;
+    background: white;
+    color: var(--primary-color);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    box-shadow: 0 2px 8px rgba(15, 23, 42, 0.08);
+}
+
+.pl-dropzone-title {
+    font-size: 1.05rem;
+    font-weight: 700;
+    color: var(--text-primary);
+    margin-bottom: 0.35rem;
+}
+
+.pl-dropzone-sub {
+    font-size: 0.88rem;
+    color: var(--text-secondary);
+    margin-bottom: 0.85rem;
+    text-wrap: pretty;
+}
+
+.pl-dropzone-badges {
+    display: flex;
+    justify-content: center;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+}
+
+.pl-file-badge {
+    font-size: 0.78rem;
+    font-weight: 600;
+    padding: 0.2rem 0.6rem;
+    border-radius: 6px;
+    background: white;
+    border: 1px solid var(--border-color);
+    color: var(--text-secondary);
+}
+
+.pl-inline-error {
+    margin-top: 0.85rem;
+    padding: 0.85rem 1rem;
+    border-radius: 10px;
+    background: #fef2f2;
+    border: 1px solid #fecaca;
+    color: #991b1b;
+    font-size: 0.9rem;
+    line-height: 1.5;
+    white-space: pre-line;
+}
+
+.pl-loading-state {
+    padding: 3rem 1.5rem;
+    text-align: center;
+}
+
+/* Step 2 Review */
+.pl-review-topbar {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 1rem;
+    flex-wrap: wrap;
+    margin-bottom: 0.9rem;
+}
+
+.pl-review-mode-switch {
+    display: flex;
+    align-items: center;
+    gap: 0.65rem;
+    flex-wrap: wrap;
+}
+
+.pl-review-mode-label {
+    font-size: 0.88rem;
+    font-weight: 600;
+    color: var(--text-secondary);
+}
+
+.pl-segmented-control {
+    display: inline-flex;
+    padding: 3px;
+    background: var(--bg-tertiary);
+    border-radius: 10px;
+    border: 1px solid var(--border-color);
+    gap: 3px;
+}
+
+.pl-seg-btn {
+    border: none;
+    background: transparent;
+    color: var(--text-secondary);
+    font-family: inherit;
+    font-size: 0.84rem;
+    font-weight: 600;
+    padding: 0.4rem 0.8rem;
+    border-radius: 7px;
+    cursor: pointer;
+    transition-property: background-color, color, box-shadow;
+    transition-duration: 150ms;
+}
+
+.pl-seg-btn.active {
+    background: white;
+    color: var(--primary-dark);
+    box-shadow: 0 1px 3px rgba(15, 23, 42, 0.12);
+}
+
+.pl-meta-panel {
+    background: var(--bg-secondary);
+    border: 1px solid var(--border-color);
+    border-radius: 12px;
+    padding: 1rem;
+    margin-bottom: 0.9rem;
+}
+
+.pl-meta-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+    gap: 0.85rem;
+}
+
+.pl-field-hint {
+    font-size: 0.76rem;
+    color: var(--text-secondary);
+    margin-top: 0.25rem;
+    min-height: 1rem;
+}
+
+.pl-logistics-strip {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    margin-top: 0.85rem;
+    padding-top: 0.75rem;
+    border-top: 1px dashed var(--border-color);
+}
+
+.pl-stat-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    font-size: 0.8rem;
+    padding: 0.25rem 0.65rem;
+    border-radius: 6px;
+    background: white;
+    border: 1px solid var(--border-color);
+    color: var(--text-secondary);
+    font-variant-numeric: tabular-nums;
+}
+
+.pl-stat-chip strong {
+    color: var(--text-primary);
+}
+
+.pl-checkbox-inline {
+    margin-top: 0.75rem;
+    padding-top: 0.65rem;
+    border-top: 1px dashed var(--border-color);
+}
+
+.pl-check-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45rem;
+    cursor: pointer;
+    user-select: none;
+    font-size: 0.86rem;
+    color: var(--text-primary);
+}
+
+.pl-check-label input[type="checkbox"] {
+    width: 16px;
+    height: 16px;
+    accent-color: var(--primary-color);
+    cursor: pointer;
+}
+
+/* Verification banners */
+.pl-check-banner {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    padding: 0.7rem 0.95rem;
+    border-radius: 10px;
+    font-size: 0.88rem;
+    font-weight: 500;
+    margin-bottom: 0.85rem;
+    font-variant-numeric: tabular-nums;
+}
+
+.pl-check-banner.ok {
+    background: #ecfdf5;
+    border: 1px solid #a7f3d0;
+    color: #065f46;
+}
+
+.pl-check-banner.warn {
+    background: #fffbeb;
+    border: 1px solid #fde68a;
+    color: #92400e;
+}
+
+.pl-warnings-box {
+    background: #fff7ed;
+    border: 1px solid #fed7aa;
+    color: #9a3412;
+    border-radius: 10px;
+    padding: 0.7rem 0.95rem;
+    font-size: 0.85rem;
+    margin-bottom: 0.85rem;
+}
+
+.pl-warnings-box ul {
+    margin: 0.25rem 0 0 0;
+    padding-right: 1.2rem;
+}
+
+.pl-items-toolbar {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 0.75rem;
+    flex-wrap: wrap;
+    margin-bottom: 0.65rem;
+}
+
+.pl-items-toolbar-right {
+    display: flex;
+    align-items: center;
+    gap: 1rem;
+    flex-wrap: wrap;
+}
+
+.pl-table-wrap {
+    max-height: 46vh;
+    overflow: auto;
+    border: 1px solid var(--border-color);
+    border-radius: 10px;
+}
+
+.pl-table {
+    width: 100%;
+    min-width: 920px;
+    margin: 0;
+}
+
+.pl-table thead th {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    background: #f8fafc;
+    font-size: 0.83rem;
+}
+
+.pl-table tbody tr.pl-row-excluded {
+    opacity: 0.48;
+    background: #f8fafc;
+}
+
+.pl-table tbody tr.pl-row-unmapped {
+    background: #fffbeb;
+}
+
+.pl-source-title {
+    font-weight: 600;
+    font-size: 0.88rem;
+    color: var(--text-primary);
+    line-height: 1.35;
+}
+
+.pl-source-meta {
+    font-size: 0.76rem;
+    color: var(--text-secondary);
+    margin-top: 0.2rem;
+    line-height: 1.35;
+}
+
+.pl-badges-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.3rem;
+    margin-top: 0.3rem;
+}
+
+.pl-tag {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.2rem;
+    font-size: 0.72rem;
+    font-weight: 600;
+    padding: 0.12rem 0.45rem;
+    border-radius: 5px;
+    line-height: 1.35;
+}
+
+.pl-tag-saved {
+    background: #dcfce7;
+    color: #166534;
+}
+
+.pl-tag-ai {
+    background: #dbeafe;
+    color: #1d4ed8;
+}
+
+.pl-tag-unmapped {
+    background: #fef3c7;
+    color: #92400e;
+}
+
+.pl-tag-sample {
+    background: #ffedd5;
+    color: #c2410c;
+}
+
+.pl-tag-img {
+    background: #f3e8ff;
+    color: #6b21a8;
+}
+
+.pl-qty-control {
+    display: flex;
+    align-items: center;
+    gap: 0.35rem;
+    justify-content: center;
+}
+
+.pl-qty-input {
+    width: 72px;
+    text-align: center;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    padding: 0.35rem 0.4rem !important;
+}
+
+.pl-unit-select {
+    width: 76px;
+    font-size: 0.78rem !important;
+    padding: 0.35rem 0.3rem !important;
+}
+
+.pl-carton-sub {
+    font-size: 0.73rem;
+    color: var(--text-tertiary);
+    text-align: center;
+    margin-top: 0.2rem;
+    font-variant-numeric: tabular-nums;
+}
+
+.pl-review-footer {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 1rem;
+    flex-wrap: wrap;
+    margin-top: 1rem;
+    padding-top: 1rem;
+    border-top: 1px solid var(--border-color);
+}
+
+.pl-footer-summary {
+    font-size: 0.9rem;
+    color: var(--text-secondary);
+    font-variant-numeric: tabular-nums;
+}
+
+.pl-footer-summary strong {
+    color: var(--text-primary);
+}
+
+.pl-footer-actions {
+    display: flex;
+    gap: 0.65rem;
+    align-items: center;
+}
+
+/* Incoming stock pill inside Inventory table */
+.pl-incoming-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+    margin-top: 0.35rem;
+    padding: 0.18rem 0.55rem;
+    border-radius: 6px;
+    background: #e0f2fe;
+    color: #0369a1;
+    border: 1px solid #bae6fd;
+    font-size: 0.76rem;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+@media (max-width: 768px) {
+    .pl-mode-grid {
+        grid-template-columns: 1fr;
+    }
+
+    .pl-steps-bar {
+        flex-direction: column;
+        align-items: flex-start;
+    }
+
+    .pl-step-divider {
+        display: none;
+    }
+
+    .pl-review-footer {
+        flex-direction: column;
+        align-items: stretch;
+    }
+
+    .pl-footer-actions {
+        justify-content: flex-end;
+    }
+}
+
+
 
 
 
