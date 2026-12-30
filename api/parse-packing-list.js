@@ -26,6 +26,7 @@ const RESPONSE_SCHEMA = {
         total_net_weight: { type: 'NUMBER' },
         total_gross_weight: { type: 'NUMBER' },
         total_cbm: { type: 'NUMBER' },
+        total_amount_declared: { type: 'NUMBER' },
         currency_hint: { type: 'STRING' }
       }
     },
@@ -39,6 +40,8 @@ const RESPONSE_SCHEMA = {
           total_units: { type: 'NUMBER' },
           cartons: { type: 'NUMBER' },
           qty_per_carton: { type: 'NUMBER' },
+          unit_price: { type: 'NUMBER' },
+          line_total: { type: 'NUMBER' },
           case_breakdown: { type: 'STRING' },
           detected_color: { type: 'STRING' },
           color_source: { type: 'STRING' },
@@ -89,10 +92,17 @@ Your task: Extract EVERY product and quantity from the attached supplier Packing
 
 STRICT EXTRACTION RULES:
 1. METADATA:
-   - Extract shipper_name (Chinese/English factory or supplier name), invoice_no, po_no, document_date (convert to YYYY-MM-DD if possible, otherwise empty string), total_packages_declared (CTNS), total_quantity_declared (total PCS/units stated in the footer), total_net_weight (kg), total_gross_weight (kg), total_cbm (m3), and currency_hint (USD/EUR/CNY/ILS if visible, else "USD" for Chinese exporters or "").
+   - Extract shipper_name (Chinese/English factory or supplier name), invoice_no, po_no, document_date (convert to YYYY-MM-DD if possible, otherwise empty string), total_packages_declared (CTNS), total_quantity_declared (total PCS/units stated in the footer), total_net_weight (kg), total_gross_weight (kg), total_cbm (m3), total_amount_declared (grand total monetary amount stated in the footer if prices are present, e.g. 12006.50, else 0), and currency_hint (USD/EUR/CNY/ILS if visible, else "USD" for Chinese exporters or "").
    - Use 0 for numeric metadata fields that are not present.
 
-2. MIXED CARTONS — CRITICAL:
+2. PRICES (PROFORMA INVOICE / COMMERCIAL INVOICE / COMBINED PI+PL):
+   - Many supplier documents include UNIT PRICE and AMOUNT/TOTAL columns alongside packing details.
+   - If unit prices or line totals appear in the document, extract unit_price (exact numeric price per single unit, e.g. 12.50, WITHOUT currency symbols) and line_total (exact line total amount) for every item!
+   - If two identical rows with the SAME unit_price are merged, sum line_total and keep unit_price. If two rows have DIFFERENT unit_price, keep them separate OR compute weighted unit_price = sum(line_total) / sum(total_units).
+   - If the document is a pure Packing List with NO prices at all, set unit_price = 0, line_total = 0, total_amount_declared = 0.
+   - Double-check that SUM(items[].line_total) matches total_amount_declared when prices exist.
+
+3. MIXED CARTONS — CRITICAL:
    - Chinese Packing Lists frequently pack multiple products into a single carton row, e.g.:
      * "50 Pcs (25 Pcs 078 Handle + 25 Pcs 078 with child lock)"
      * "5Pcs (2 Pcs Sliding door multi-point lock + 2 Pcs Multi-point lock drive rod + 1Pc Concealed sliding door lock)"
@@ -118,6 +128,9 @@ STRICT EXTRACTION RULES:
    - If color is NOT written in text, inspect any product photo/thumbnail in that row! If the color is clearly visible (e.g. matte black handle -> "שחור", white lock -> "לבן", stainless steel -> "נירוסטה"), set detected_color to the Hebrew name and color_source = "image".
    - If color cannot be determined, set detected_color = "" and color_source = "none".
    - Extract detected_size if dimensions/specs are present (e.g. "6.7*10", "500mm", "35/50", "1.2m"), otherwise "".
+   - SPECIAL SIZE & COLOR NORMALIZATION FOR PULL HANDLES (ידית משיכה / Pull Handle):
+     * Convert mm center-to-center × overall length into CRM cm/cm format: 350*500mm -> "35/50", 500*700mm -> "50/70", 700*1000mm -> "70/100", 900*1200mm -> "90/120", 1200*1500mm -> "120/150".
+     * For stainless steel / satin silver pull handles (SS304, S/S, Satin, Silver), map color to "נירוסטה".
 
 6. SAMPLE / MISC DETECTION:
    - Set likely_sample = true ONLY if the item is explicitly labeled sample/free OR is a tiny quantity (e.g., 1-5 pcs) mixed into an odd carton when the rest of the shipment is bulk cartons (e.g., 50+ pcs per carton). Otherwise false.
@@ -175,9 +188,11 @@ function sanitizeParsedData(raw, catalog) {
   );
 
   const meta = raw && typeof raw.metadata === 'object' && raw.metadata ? raw.metadata : {};
-  const cleanNumber = (v) => {
+  const cleanNumber = (v, decimals = 2) => {
     const n = Number(v);
-    return Number.isFinite(n) && n >= 0 ? n : 0;
+    if (!Number.isFinite(n) || n < 0) return 0;
+    const factor = 10 ** decimals;
+    return Math.round(n * factor) / factor;
   };
 
   const cleanDate = (v) => {
@@ -190,22 +205,31 @@ function sanitizeParsedData(raw, catalog) {
     invoice_no: String(meta.invoice_no || '').trim(),
     po_no: String(meta.po_no || '').trim(),
     document_date: cleanDate(meta.document_date),
-    total_packages_declared: cleanNumber(meta.total_packages_declared),
-    total_quantity_declared: cleanNumber(meta.total_quantity_declared),
-    total_net_weight: cleanNumber(meta.total_net_weight),
-    total_gross_weight: cleanNumber(meta.total_gross_weight),
-    total_cbm: cleanNumber(meta.total_cbm),
+    total_packages_declared: cleanNumber(meta.total_packages_declared, 2),
+    total_quantity_declared: cleanNumber(meta.total_quantity_declared, 2),
+    total_net_weight: cleanNumber(meta.total_net_weight, 2),
+    total_gross_weight: cleanNumber(meta.total_gross_weight, 2),
+    total_cbm: cleanNumber(meta.total_cbm, 4),
+    total_amount_declared: cleanNumber(meta.total_amount_declared, 2),
     currency_hint: String(meta.currency_hint || '').trim().toUpperCase()
   };
 
   const rawItems = Array.isArray(raw?.items) ? raw.items : [];
   const items = rawItems
     .map((item) => {
-      const totalUnits = cleanNumber(item.total_units);
-      const cartons = cleanNumber(item.cartons);
-      let qtyPerCarton = cleanNumber(item.qty_per_carton);
+      const totalUnits = cleanNumber(item.total_units, 2);
+      const cartons = cleanNumber(item.cartons, 2);
+      let qtyPerCarton = cleanNumber(item.qty_per_carton, 2);
       if (!qtyPerCarton && totalUnits > 0) {
         qtyPerCarton = cartons > 0 ? Math.round((totalUnits / cartons) * 100) / 100 : totalUnits;
+      }
+
+      let unitPrice = cleanNumber(item.unit_price, 4);
+      let lineTotal = cleanNumber(item.line_total, 2);
+      if (!unitPrice && lineTotal > 0 && totalUnits > 0) {
+        unitPrice = Math.round((lineTotal / totalUnits) * 10000) / 10000;
+      } else if (!lineTotal && unitPrice > 0 && totalUnits > 0) {
+        lineTotal = Math.round(unitPrice * totalUnits * 100) / 100;
       }
 
       const candidateId = String(item.matched_product_id || '').trim();
@@ -226,6 +250,8 @@ function sanitizeParsedData(raw, catalog) {
         total_units: totalUnits,
         cartons: cartons || (totalUnits > 0 ? 1 : 0),
         qty_per_carton: qtyPerCarton,
+        unit_price: unitPrice,
+        line_total: lineTotal,
         case_breakdown: String(item.case_breakdown || '').trim(),
         detected_color: String(item.detected_color || '').trim(),
         color_source: item.detected_color ? colorSource : 'none',
@@ -242,6 +268,10 @@ function sanitizeParsedData(raw, catalog) {
   const declaredTotal = metadata.total_quantity_declared;
   const diff = declaredTotal > 0 ? Math.round((parsedTotal - declaredTotal) * 100) / 100 : 0;
 
+  const parsedAmount = Math.round(items.reduce((sum, it) => sum + (it.line_total || (it.total_units * it.unit_price)), 0) * 100) / 100;
+  const declaredAmount = metadata.total_amount_declared;
+  const amountDiff = declaredAmount > 0 ? Math.round((parsedAmount - declaredAmount) * 100) / 100 : 0;
+
   const warnings = Array.isArray(raw?.warnings)
     ? raw.warnings.map(w => String(w || '').trim()).filter(Boolean)
     : [];
@@ -255,6 +285,12 @@ function sanitizeParsedData(raw, catalog) {
       declared_total: declaredTotal,
       matches: declaredTotal > 0 ? Math.abs(diff) < 0.01 : null,
       diff
+    },
+    amount_check: {
+      parsed_total: parsedAmount,
+      declared_total: declaredAmount,
+      matches: declaredAmount > 0 ? Math.abs(amountDiff) < 0.05 : null,
+      diff: amountDiff
     }
   };
 }

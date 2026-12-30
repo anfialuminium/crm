@@ -2639,7 +2639,7 @@
                         <!-- Receive-mode option to also create a received PO -->
                         <div id="pl-create-received-order-wrap" class="pl-checkbox-inline">
                             <label class="pl-check-label">
-                                <input type="checkbox" id="pl-also-create-order" checked>
+                                <input type="checkbox" id="pl-also-create-order" checked onchange="setPackingListMode(packingListState.mode)">
                                 <span>צור גם תיעוד ב״הזמנות רכש״ בסטטוס <strong>התקבל</strong> (מומלץ כאשר נבחר ספק — שומר סנכרון מלא עם המלאי)</span>
                             </label>
                         </div>
@@ -2706,7 +2706,7 @@
         <img id="image-preview-img" src="" alt="Product Preview">
     </div>
 
-    <script src="app.js?v=2.12"></script>
-    <script src="packing-list.js?v=1.1"></script>
+    <script src="app.js?v=2.13"></script>
+    <script src="packing-list.js?v=1.2"></script>
 </body>
 </html>

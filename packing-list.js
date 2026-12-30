@@ -9,6 +9,7 @@ const packingListState = {
     file: null,
     metadata: {},
     quantityCheck: null,
+    amountCheck: null,
     warnings: [],
     items: [],
     savedMappings: [],
@@ -106,6 +107,7 @@ async function openPackingListModal(defaultMode = 'receive') {
     packingListState.file = null;
     packingListState.metadata = {};
     packingListState.quantityCheck = null;
+    packingListState.amountCheck = null;
     packingListState.warnings = [];
     packingListState.items = [];
     packingListState.isSubmitting = false;
@@ -130,6 +132,7 @@ function resetPackingListToUpload() {
     packingListState.items = [];
     packingListState.warnings = [];
     packingListState.quantityCheck = null;
+    packingListState.amountCheck = null;
     const fileInput = document.getElementById('pl-file-input');
     if (fileInput) fileInput.value = '';
     hidePackingListUploadError();
@@ -159,6 +162,26 @@ function showPackingListStep(step) {
     }
 }
 
+function shouldShowPackingListPrices() {
+    if (packingListState.mode === 'order') return true;
+    const hasPrices = (packingListState.items || []).some(r => parseFloat(r.unit_price) > 0) ||
+        (packingListState.metadata?.total_amount_declared > 0);
+    const alsoOrderChecked = Boolean(document.getElementById('pl-also-create-order')?.checked);
+    return hasPrices || alsoOrderChecked;
+}
+
+function getPackingListCurrencySymbol() {
+    const supplierId = document.getElementById('pl-review-supplier')?.value || '';
+    const supplierObj = (suppliers || []).find(s => s.supplier_id === supplierId);
+    const curr = (supplierObj?.currency && supplierObj.currency !== 'ILS')
+        ? supplierObj.currency
+        : (packingListState.metadata?.currency_hint || supplierObj?.currency || 'USD');
+    if (curr === 'EUR') return '€';
+    if (curr === 'ILS') return '₪';
+    if (curr === 'CNY' || curr === 'RMB') return '¥';
+    return '$';
+}
+
 function setPackingListMode(mode) {
     packingListState.mode = mode === 'order' ? 'order' : 'receive';
 
@@ -182,9 +205,10 @@ function setPackingListMode(mode) {
     if (requiredStar) requiredStar.style.display = isOrder ? 'inline' : 'none';
     if (dateLabel) dateLabel.textContent = isOrder ? 'תאריך הזמנה / מסמך' : 'תאריך מסמך / קליטה';
 
-    // Toggle price column in table
+    // Show price column whenever prices exist or an order will be created
+    const showPrices = shouldShowPackingListPrices();
     document.querySelectorAll('#packing-list-modal .pl-price-col').forEach(el => {
-        el.classList.toggle('hidden', !isOrder);
+        el.classList.toggle('hidden', !showPrices);
     });
 
     updatePackingListFooterSummary();
@@ -634,6 +658,7 @@ function populatePackingListReview(parsedData) {
     const meta = parsedData?.metadata || {};
     packingListState.metadata = meta;
     packingListState.quantityCheck = parsedData?.quantity_check || null;
+    packingListState.amountCheck = parsedData?.amount_check || null;
     packingListState.warnings = Array.isArray(parsedData?.warnings) ? parsedData.warnings : [];
 
     // Supplier selection: pre-selected > auto-matched > empty
@@ -673,11 +698,15 @@ function populatePackingListReview(parsedData) {
     const strip = document.getElementById('pl-logistics-strip');
     if (strip) {
         const chips = [];
+        if (meta.total_amount_declared > 0) {
+            const sym = getPackingListCurrencySymbol();
+            chips.push(`<span class="pl-stat-chip">סה״כ כספי במסמך: <strong>${sym}${Number(meta.total_amount_declared).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong></span>`);
+        }
         if (meta.total_packages_declared > 0) {
-            chips.push(`<span class="pl-stat-chip">קרטונים במסמך: <strong>${meta.total_packages_declared} CTNS</strong></span>`);
+            chips.push(`<span class="pl-stat-chip">קרטונים במסמך: <strong>${Math.round(meta.total_packages_declared * 100) / 100} CTNS</strong></span>`);
         }
         if (meta.total_quantity_declared > 0) {
-            chips.push(`<span class="pl-stat-chip">סה״כ כמות במסמך: <strong>${meta.total_quantity_declared.toLocaleString()} PCS</strong></span>`);
+            chips.push(`<span class="pl-stat-chip">סה״כ כמות במסמך: <strong>${(Math.round(meta.total_quantity_declared * 100) / 100).toLocaleString()} PCS</strong></span>`);
         }
         if (meta.total_gross_weight > 0) {
             chips.push(`<span class="pl-stat-chip">משקל ברוטו: <strong>${meta.total_gross_weight} kg</strong></span>`);
@@ -721,10 +750,14 @@ function populatePackingListReview(parsedData) {
             matchSource = it.match_confidence === 'high' ? 'ai-high' : 'ai-medium';
         }
 
-        const totalUnits = parseFloat(it.total_units) || 0;
-        const cartons = parseFloat(it.cartons) || (totalUnits > 0 ? 1 : 0);
-        const qtyPerCarton = parseFloat(it.qty_per_carton) || (cartons > 0 ? Math.round((totalUnits / cartons) * 100) / 100 : totalUnits);
+        const totalUnits = Math.round((parseFloat(it.total_units) || 0) * 100) / 100;
+        const cartons = Math.round((parseFloat(it.cartons) || (totalUnits > 0 ? 1 : 0)) * 100) / 100;
+        const qtyPerCarton = Math.round((parseFloat(it.qty_per_carton) || (cartons > 0 ? totalUnits / cartons : totalUnits)) * 100) / 100;
         const qtyToApply = unitMode === 'cartons' ? cartons : totalUnits;
+        let unitPrice = parseFloat(it.unit_price) || 0;
+        if (!unitPrice && parseFloat(it.line_total) > 0 && qtyToApply > 0) {
+            unitPrice = Math.round((parseFloat(it.line_total) / qtyToApply) * 10000) / 10000;
+        }
 
         return {
             id: `pl-row-${Date.now()}-${idx}`,
@@ -742,7 +775,7 @@ function populatePackingListReview(parsedData) {
             size,
             unit_mode: unitMode,
             quantity_to_apply: qtyToApply,
-            unit_price: 0,
+            unit_price: unitPrice,
             likely_sample: Boolean(it.likely_sample),
             match_source: matchSource,
             notes: it.notes || ''
@@ -786,22 +819,39 @@ function renderPackingListBanners() {
     const mathEl = document.getElementById('pl-math-banner');
     const warnEl = document.getElementById('pl-ai-warnings');
     const check = packingListState.quantityCheck;
+    const amtCheck = packingListState.amountCheck;
+    const sym = getPackingListCurrencySymbol();
 
     if (mathEl) {
+        const messages = [];
+        let hasWarning = false;
+
         if (check && check.declared_total > 0) {
             if (check.matches) {
-                mathEl.className = 'pl-check-banner ok';
-                mathEl.innerHTML = `
-                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"></path><polyline points="22 4 12 14.01 9 11.01"></polyline></svg>
-                    <span>אימות כמות תקין: סכום כל השורות שפורקו הוא <strong>${check.parsed_total.toLocaleString()} יח׳</strong> — תואם במדויק לסיכום המסמך (${check.declared_total.toLocaleString()}).</span>
-                `;
+                messages.push(`אימות כמות תקין: <strong>${check.parsed_total.toLocaleString()} יח׳</strong> (תואם לסיכום המסמך).`);
             } else {
-                mathEl.className = 'pl-check-banner warn';
-                mathEl.innerHTML = `
-                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path><line x1="12" y1="9" x2="12" y2="13"></line><line x1="12" y1="17" x2="12.01" y2="17"></line></svg>
-                    <span>שים לב: סכום השורות שזוהו (<strong>${check.parsed_total.toLocaleString()}</strong>) שונה מסיכום המסמך (<strong>${check.declared_total.toLocaleString()}</strong>, פער של ${check.diff > 0 ? '+' : ''}${check.diff}). מומלץ לבדוק את הכמויות לפני אישור.</span>
-                `;
+                hasWarning = true;
+                messages.push(`פער כמות: סכום השורות <strong>${check.parsed_total.toLocaleString()}</strong> מול סיכום המסמך <strong>${check.declared_total.toLocaleString()}</strong> (${check.diff > 0 ? '+' : ''}${check.diff}).`);
             }
+        }
+
+        if (amtCheck && amtCheck.declared_total > 0) {
+            const pStr = `${sym}${amtCheck.parsed_total.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+            const dStr = `${sym}${amtCheck.declared_total.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+            if (amtCheck.matches) {
+                messages.push(`אימות סכום תקין: <strong>${pStr}</strong> (תואם למסמך).`);
+            } else {
+                hasWarning = true;
+                messages.push(`פער סכום: סכום השורות <strong>${pStr}</strong> מול סיכום המסמך <strong>${dStr}</strong> — בדוק מחירי יחידה לפני אישור.`);
+            }
+        }
+
+        if (messages.length > 0) {
+            mathEl.className = hasWarning ? 'pl-check-banner warn' : 'pl-check-banner ok';
+            const iconSvg = hasWarning
+                ? '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path><line x1="12" y1="9" x2="12" y2="13"></line><line x1="12" y1="17" x2="12.01" y2="17"></line></svg>'
+                : '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"></path><polyline points="22 4 12 14.01 9 11.01"></polyline></svg>';
+            mathEl.innerHTML = `${iconSvg}<span>${messages.join(' &nbsp;|&nbsp; ')}</span>`;
             mathEl.classList.remove('hidden');
         } else {
             mathEl.classList.add('hidden');
@@ -861,7 +911,8 @@ function renderPackingListTable() {
     const selectAllEl = document.getElementById('pl-select-all');
     if (!tbody) return;
 
-    const isOrder = packingListState.mode === 'order';
+    const showPrices = shouldShowPackingListPrices();
+    const sym = getPackingListCurrencySymbol();
     if (countEl) countEl.textContent = String(packingListState.items.length);
     if (selectAllEl) {
         selectAllEl.checked = packingListState.items.length > 0 && packingListState.items.every(r => r.included);
@@ -942,8 +993,9 @@ function renderPackingListTable() {
                     </div>
                     <div class="pl-carton-sub">${escapePlHtml(cartonSub)}</div>
                 </td>
-                <td class="pl-price-col${isOrder ? '' : ' hidden'}" style="text-align: center;">
-                    <input type="number" step="0.01" min="0" dir="ltr" class="form-input table-input pl-num" style="width: 80px; text-align: center;" value="${row.unit_price || 0}" placeholder="0" onchange="updatePackingListRow(${index}, 'unit_price', this.value)">
+                <td class="pl-price-col${showPrices ? '' : ' hidden'}" style="text-align: center;">
+                    <input type="number" step="0.0001" min="0" dir="ltr" class="form-input table-input pl-num" style="width: 82px; text-align: center;" value="${row.unit_price || 0}" placeholder="0" onchange="updatePackingListRow(${index}, 'unit_price', this.value)">
+                    ${row.unit_price > 0 ? `<div class="pl-carton-sub">${sym}${((parseFloat(row.quantity_to_apply) || 0) * (parseFloat(row.unit_price) || 0)).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div>` : ''}
                 </td>
                 <td style="text-align: center; vertical-align: middle;">
                     <button type="button" class="btn btn-sm btn-danger btn-icon pl-btn-press" onclick="removePackingListRow(${index})" title="הסר שורה">
@@ -1013,7 +1065,7 @@ function updatePackingListRow(index, field, value) {
     if (field === 'unit_price') {
         const num = parseFloat(value);
         row.unit_price = Number.isFinite(num) && num >= 0 ? num : 0;
-        updatePackingListFooterSummary();
+        renderPackingListTable();
     }
 }
 
@@ -1060,8 +1112,13 @@ function updatePackingListFooterSummary() {
     const selected = packingListState.items.filter(r => r.included);
     const unmappedCount = selected.filter(r => !r.product_id).length;
     const totalQty = Math.round(selected.reduce((s, r) => s + (parseFloat(r.quantity_to_apply) || 0), 0) * 100) / 100;
+    const totalMoney = Math.round(selected.reduce((s, r) => s + ((parseFloat(r.quantity_to_apply) || 0) * (parseFloat(r.unit_price) || 0)), 0) * 100) / 100;
+    const sym = getPackingListCurrencySymbol();
 
     let summaryHtml = `נבחרו <strong>${selected.length}</strong> שורות (סה״כ <strong>${totalQty.toLocaleString()}</strong> יח׳/קרטונים)`;
+    if (totalMoney > 0) {
+        summaryHtml += ` &nbsp;•&nbsp; סה״כ כספי: <strong>${sym}${totalMoney.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong>`;
+    }
     if (unmappedCount > 0) {
         summaryHtml += ` &nbsp;•&nbsp; <span style="color: #b45309; font-weight: 600;">${unmappedCount} שורות ממתינות לבחירת מוצר</span>`;
     }
@@ -1087,11 +1144,20 @@ function buildPackingListNotesText({ invoiceNo, poNo, shipperName, meta }) {
     if (invoiceNo) parts.push(`חשבונית: ${invoiceNo}`);
     if (poNo) parts.push(`PO: ${poNo}`);
     if (shipperName) parts.push(`שולח: ${shipperName}`);
-    if (meta?.total_packages_declared > 0) parts.push(`${meta.total_packages_declared} קרטונים`);
-    if (meta?.total_quantity_declared > 0) parts.push(`${meta.total_quantity_declared} יח׳`);
-    if (meta?.total_gross_weight > 0) parts.push(`${meta.total_gross_weight} ק״ג`);
-    if (meta?.total_cbm > 0) parts.push(`${meta.total_cbm} CBM`);
+    if (meta?.total_packages_declared > 0) parts.push(`${Math.round(meta.total_packages_declared * 100) / 100} קרטונים`);
+    if (meta?.total_quantity_declared > 0) parts.push(`${Math.round(meta.total_quantity_declared * 100) / 100} יח׳`);
+    if (meta?.total_gross_weight > 0) parts.push(`${Math.round(meta.total_gross_weight * 100) / 100} ק״ג`);
+    if (meta?.total_cbm > 0) parts.push(`${Math.round(meta.total_cbm * 10000) / 10000} CBM`);
     return parts.join(' | ');
+}
+
+function productRequiresCartonsInOrder(product) {
+    if (!product) return false;
+    return (
+        product.category === 'גלגלים' ||
+        product.category === 'פרזול' ||
+        (product.product_name && (product.product_name.includes('גלגל') || product.product_name.includes('מחבר')))
+    );
 }
 
 function buildSupplierOrderItemsPayload(savedOrderId, selectedRows) {
@@ -1104,11 +1170,11 @@ function buildSupplierOrderItemsPayload(savedOrderId, selectedRows) {
 
         let dbDescription = details.length > 0 ? `${baseName} (${details.join(', ')})` : baseName;
 
-        const totalApplied = parseFloat(row.quantity_to_apply) || 0;
+        const totalApplied = Math.round((parseFloat(row.quantity_to_apply) || 0) * 100) / 100;
         let cartons = 1;
         let qtyPerCarton = totalApplied;
 
-        if (row.unit_mode === 'units' && row.cartons > 1 && Number.isInteger(row.cartons) && row.qty_per_carton > 0) {
+        if (productRequiresCartonsInOrder(product) && row.unit_mode === 'units' && row.cartons > 1 && Number.isInteger(row.cartons) && row.qty_per_carton > 0) {
             const productCheck = Math.abs(row.cartons * row.qty_per_carton - totalApplied);
             if (productCheck < 0.01) {
                 cartons = row.cartons;

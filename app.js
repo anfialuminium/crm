@@ -15663,22 +15663,8 @@ function renderSupplierOrderItems() {
     } else {
         emptyState.style.display = 'none';
         currentOrderItems.forEach((item, index) => {
-            const qtyPerCarton = parseFloat(item.quantity) || 0;
-            const cartons = parseFloat(item.cartons || 1);
-            const totalUnits = qtyPerCarton * cartons;
-            
             const prod = products.find(p => (item.product_id && p.product_id == item.product_id) || (!item.product_id && p.product_name === item.description));
-            
-            // Auto-Verify Price for Pull Handles every render
-            if (prod && (prod.product_name || '').includes('ידית משיכה')) {
-                const newPrice = getPullHandlePrice(prod, item.size, item.color);
-                if (newPrice !== null) {
-                    item.unit_price = newPrice;
-                }
-            }
 
-            const itemTotal = totalUnits * (parseFloat(item.unit_price) || 0);
-            total += itemTotal;
             const isWheel = prod && (prod.category === 'גלגלים' || prod.product_name.includes('גלגל'));
             const isElectricLock = prod && prod.product_name && prod.product_name.includes('מנעול חשמלי');
             const requiresCartons = prod && (
@@ -15687,11 +15673,19 @@ function renderSupplierOrderItems() {
                 (prod.product_name && (prod.product_name.includes('גלגל') || prod.product_name.includes('מחבר')))
             );
 
-            // If confirmed non-hardware (product found but not in hardware category), enforce 1 carton
-            // Don't overwrite when product lookup fails (prod is null) as it could be hardware
-            if (prod && !requiresCartons) {
+            // Preserve total units if a non-carton item (e.g. pull handles) was previously saved with cartons > 1
+            if (prod && !requiresCartons && parseFloat(item.cartons || 1) > 1) {
+                item.quantity = (parseFloat(item.quantity) || 0) * (parseFloat(item.cartons) || 1);
                 item.cartons = 1;
             }
+
+            const qtyPerCarton = parseFloat(item.quantity) || 0;
+            const cartons = parseFloat(item.cartons || 1);
+            const totalUnits = qtyPerCarton * cartons;
+
+            // IMPORTANT: Do NOT overwrite supplier purchase unit_price with customer ILS retail prices (getPullHandlePrice)!
+            const itemTotal = totalUnits * (parseFloat(item.unit_price) || 0);
+            total += itemTotal;
             
             const tr = document.createElement('tr');
             
@@ -15767,7 +15761,8 @@ function renderSupplierOrderItems() {
                         ${isPullHandle ? `
                         <select class="form-select table-input" onchange="updateOrderItem(${index}, 'size', this.value)" style="width: 100%">
                             <option value="">בחר</option>
-                            ${['35/50', '50/70', '70/100', '90/120'].map(s => `<option value="${s}" ${item.size === s ? 'selected' : ''}>${s}</option>`).join('')}
+                            ${['35/50', '50/70', '70/100', '90/120', '120/150'].map(s => `<option value="${s}" ${item.size === s ? 'selected' : ''}>${s}</option>`).join('')}
+                            ${item.size && !['35/50', '50/70', '70/100', '90/120', '120/150'].includes(item.size) ? `<option value="${item.size}" selected>${item.size}</option>` : ''}
                         </select>
                         ` : `<input type="text" class="form-input table-input" value="${item.size || ''}" onchange="updateOrderItem(${index}, 'size', this.value)" placeholder="מידה" style="width: 100%">`}
                     </td>
@@ -16281,9 +16276,9 @@ function updateOrderItem(index, field, value) {
         item[field] = value;
     }
 
-    // Auto-update price for Pull Handles
+    // Only pre-fill ILS catalog price on local ILS supplier orders when no purchase price is entered yet
     const prod = products.find(p => (item.product_id && p.product_id == item.product_id) || (!item.product_id && p.product_name === item.description));
-    if (prod && prod.product_name && prod.product_name.includes('ידית משיכה')) {
+    if (modalCurrency === 'ILS' && !(parseFloat(item.unit_price) > 0) && prod && prod.product_name && prod.product_name.includes('ידית משיכה')) {
         if (field === 'size' || field === 'color' || field === 'product_id') {
             const newPrice = getPullHandlePrice(prod, item.size, item.color);
             if (newPrice !== null) {
