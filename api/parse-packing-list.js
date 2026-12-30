@@ -402,19 +402,19 @@ export default async function handler(req, res) {
   if (cachedWorkingModel && !initialCandidates.includes(cachedWorkingModel)) {
     initialCandidates.push(cachedWorkingModel);
   }
-  if (!initialCandidates.includes('gemini-flash-latest')) {
-    initialCandidates.push('gemini-flash-latest');
-  }
-  if (!initialCandidates.includes('gemini-2.5-flash')) {
-    initialCandidates.push('gemini-2.5-flash');
-  }
+  ['gemini-flash-latest', 'gemini-2.5-flash', 'gemini-flash-lite-latest'].forEach(m => {
+    if (!initialCandidates.includes(m)) initialCandidates.push(m);
+  });
 
   const tried = new Set();
   const queue = [...initialCandidates];
   let discovered = false;
   let lastError = null;
+  let sawQuota = false;
+  let sawOverload = false;
+  const MAX_ATTEMPTS = 5;
 
-  while (queue.length > 0) {
+  while (queue.length > 0 && tried.size < MAX_ATTEMPTS) {
     const model = queue.shift();
     if (!model || tried.has(model)) continue;
     tried.add(model);
@@ -426,28 +426,23 @@ export default async function handler(req, res) {
         const apiMsg = result.parsed?.error?.message || result.rawText?.slice(0, 300) || `HTTP ${result.status}`;
         console.error(`Gemini API error (${model}, HTTP ${result.status}):`, apiMsg);
 
-        if (result.status === 404) {
-          lastError = { status: 404, model, message: apiMsg };
+        // Retry / fail over to another model on 404 (not found), 503/500 (temporary overload), or 429 (per-model quota)
+        if (result.status === 404 || result.status === 503 || result.status === 500 || result.status === 429) {
+          lastError = { status: result.status, model, message: apiMsg };
+          if (result.status === 429) sawQuota = true;
+          if (result.status === 503 || result.status === 500) sawOverload = true;
           if (cachedWorkingModel === model) cachedWorkingModel = null;
 
-          // Dynamically discover active models for this API key on first 404
+          // Dynamically discover active models for this API key so we can fail over cleanly
           if (!discovered) {
             discovered = true;
             const liveModels = await discoverAvailableGeminiModels(apiKey);
             console.log('Discovered live Gemini models:', liveModels.slice(0, 6));
-            liveModels.slice(0, 4).forEach(m => {
+            liveModels.slice(0, 5).forEach(m => {
               if (!tried.has(m) && !queue.includes(m)) queue.push(m);
             });
           }
           continue;
-        }
-
-        if (result.status === 429) {
-          return res.status(429).json({
-            success: false,
-            code: 'QUOTA_EXCEEDED',
-            message: 'חרגת ממכסת הבקשות של Gemini API. אנא נסה שוב בעוד דקה.'
-          });
         }
 
         if (result.status === 400 || result.status === 401 || result.status === 403) {
@@ -496,6 +491,22 @@ export default async function handler(req, res) {
       console.error(`Error calling Gemini (${model}):`, err);
       lastError = { status: 500, model, message: err?.message || String(err) };
     }
+  }
+
+  if (sawOverload && !sawQuota) {
+    return res.status(503).json({
+      success: false,
+      code: 'GEMINI_OVERLOADED',
+      message: 'שרתי Gemini חווים עומס זמני כרגע (503). נסה להעלות שוב בעוד כמה שניות.'
+    });
+  }
+
+  if (sawQuota) {
+    return res.status(429).json({
+      success: false,
+      code: 'QUOTA_EXCEEDED',
+      message: 'חרגת ממכסת הבקשות של Gemini API. אנא נסה שוב בעוד דקה.'
+    });
   }
 
   return res.status(502).json({
