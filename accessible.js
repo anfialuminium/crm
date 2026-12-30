@@ -69,6 +69,35 @@ function formatAccDate(dateStr) {
     `;
 }
 
+function extractAccProductNickname(product) {
+    if (!product) return '';
+    if (product.nickname && String(product.nickname).trim()) return String(product.nickname).trim();
+    const match = String(product.description || '').match(/\[NICKNAME:([^\]]+)\]/);
+    return (match && match[1]) ? match[1].trim() : '';
+}
+
+function getAccProductDisplayName(product) {
+    if (!product) return '';
+    return extractAccProductNickname(product) || product.product_name || '';
+}
+
+function getAccProductFullLabel(product) {
+    if (!product) return '';
+    const orig = (product.product_name || '').trim();
+    const nick = extractAccProductNickname(product);
+    return (nick && orig && nick !== orig) ? `${nick} (${orig})` : (nick || orig);
+}
+
+function formatAccProductNameHtml(product) {
+    if (!product) return '';
+    const orig = (product.product_name || '').trim();
+    const nick = extractAccProductNickname(product);
+    if (nick && orig && nick !== orig) {
+        return `<strong>${fixBiDi(nick)}</strong><div style="font-size:0.82rem; color:var(--text-secondary); font-weight:400;">${fixBiDi(orig)}</div>`;
+    }
+    return `<strong>${fixBiDi(orig)}</strong>`;
+}
+
 async function loadData() {
     try {
         // Load Products
@@ -99,7 +128,8 @@ async function loadData() {
             return { 
                 ...p, 
                 category: category || 'אחר',
-                show_in_inventory: showInInventory
+                show_in_inventory: showInInventory,
+                nickname: extractAccProductNickname(p)
             };
         });
         
@@ -142,9 +172,9 @@ async function loadData() {
             const catScoreB = getCategoryScore(b.category);
             if (catScoreA !== catScoreB) return catScoreA - catScoreB;
             
-            // Primary sort by Name (more logical for humans: 7000 < 7300 < 9000)
-            const nameA = a.product_name || '';
-            const nameB = b.product_name || '';
+            // Primary sort by display Name (more logical for humans: 7000 < 7300 < 9000)
+            const nameA = getAccProductDisplayName(a);
+            const nameB = getAccProductDisplayName(b);
             
             const nameComp = nameA.localeCompare(nameB, 'he', { numeric: true, sensitivity: 'base' });
             if (nameComp !== 0) return nameComp;
@@ -360,7 +390,7 @@ function updateAccDropdown(id, category) {
             <label style="font-size: 1rem; color: var(--text-secondary); margin-bottom: 8px;">בחר ${category}:</label>
             <div class="option-selection-buttons">
                 ${filtered.map(p => `
-                    <button type="button" class="option-choice-btn ${item.product_id === p.product_id ? 'active' : ''}" onclick="updateItemProduct('${id}', '${p.product_id}', this)">${p.product_name}</button>
+                    <button type="button" class="option-choice-btn ${item.product_id === p.product_id ? 'active' : ''}" onclick="updateItemProduct('${id}', '${p.product_id}', this)">${getAccProductFullLabel(p)}</button>
                 `).join('')}
             </div>
         `;
@@ -375,7 +405,7 @@ function updateAccDropdown(id, category) {
             <label style="font-size: 1rem; color: var(--text-secondary); margin-bottom: 8px;">בחר ${category}:</label>
             <select class="input-big" id="product-select-${id}" onchange="updateItemProduct('${id}', this.value)">
                 <option value="">בחר מוצר</option>
-                ${filtered.map(p => `<option value="${p.product_id}" ${item.product_id === p.product_id ? 'selected' : ''}>${p.product_name}</option>`).join('')}
+                ${filtered.map(p => `<option value="${p.product_id}" ${item.product_id === p.product_id ? 'selected' : ''}>${getAccProductFullLabel(p)}</option>`).join('')}
             </select>
         `;
     }
@@ -1285,7 +1315,7 @@ async function viewDealDetails(dealId) {
             .from('deal_items')
             .select(`
                 *,
-                products (product_name, image_url)
+                products (*)
             `)
             .eq('deal_id', dealId);
 
@@ -1322,7 +1352,7 @@ async function viewDealDetails(dealId) {
                         '<div style="width: 70px; height: 70px; background: var(--bg-secondary); border-radius: 10px; display: flex; align-items: center; justify-content: center; color: var(--text-secondary); font-size: 1.8rem; flex-shrink: 0;">📦</div>'
                     }
                     <div style="flex: 1;">
-                        <strong>${fixBiDi(item.products.product_name)}</strong>${detailsStr}<br>
+                        ${formatAccProductNameHtml(item.products)}${detailsStr}<br>
                         כמות: ${item.quantity} | מחיר: ₪${item.unit_price} | סה"כ: ₪${itemTotal.toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2})}
                     </div>
                 </div>
@@ -1912,8 +1942,8 @@ function displayAccInventory(items) {
         html += `
             <tr onclick="openAccInventoryTransactions('${item.product_id}', '${item.variation}')" style="cursor:pointer;">
                 <td style="text-align:right;">
-                    <strong>${item.product_name}</strong><br>
-                    <span style="font-size:0.8rem; color:#666;">מק"ט: ${item.sku}</span>
+                    ${formatAccProductNameHtml(item)}
+                    <span style="font-size:0.8rem; color:#666;">מק"ט: ${item.sku || '-'}</span>
                 </td>
                 <td style="text-align:center;">${item.variation}</td>
                 <td style="text-align:center;">
@@ -2037,10 +2067,12 @@ function filterAccInventory() {
 
     const filtered = window.accInventoryData.filter(item => {
         const matchesCategory = (selectedAccInventoryCategory === 'all') || (item.category === selectedAccInventoryCategory);
+        const nick = extractAccProductNickname(item);
         const matchesQuery = !query || 
-            item.product_name.toLowerCase().includes(query) || 
-            item.sku.toLowerCase().includes(query) || 
-            item.variation.toLowerCase().includes(query);
+            (item.product_name || '').toLowerCase().includes(query) || 
+            nick.toLowerCase().includes(query) ||
+            (item.sku || '').toLowerCase().includes(query) || 
+            (item.variation || '').toLowerCase().includes(query);
         return matchesCategory && matchesQuery;
     });
 

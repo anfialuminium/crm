@@ -716,6 +716,7 @@ async function processPackingListFile(file, sourceInput = null) {
             catalog: (products || []).map(p => ({
                 id: p.product_id,
                 name: p.product_name,
+                nickname: typeof extractProductNickname === 'function' ? extractProductNickname(p) : (p.nickname || ''),
                 sku: p.sku || '',
                 category: p.category || ''
             })),
@@ -1017,7 +1018,8 @@ function buildProductOptionsHtml(selectedId) {
     grouped.forEach((list, category) => {
         html += `<optgroup label="${escapePlHtml(category)}">`;
         list.forEach(p => {
-            const label = p.sku ? `${p.product_name} (${p.sku})` : p.product_name;
+            const baseLabel = typeof getProductFullLabel === 'function' ? getProductFullLabel(p) : p.product_name;
+            const label = p.sku ? `${baseLabel} [${p.sku}]` : baseLabel;
             const sel = p.product_id === selectedId ? ' selected' : '';
             html += `<option value="${escapePlHtml(p.product_id)}"${sel}>${escapePlHtml(label)}</option>`;
         });

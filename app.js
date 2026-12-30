@@ -246,7 +246,89 @@ function formatDateWithDay(date, options = {}) {
 // Global state
 let products = [];
 let hasShowInInventoryColumn = false;
+let hasNicknameColumn = false;
 let customers = [];
+
+// ============================================
+// Product Nickname Helpers
+// ============================================
+
+function extractProductNickname(product) {
+    if (!product) return '';
+    if (product.nickname && String(product.nickname).trim()) {
+        return String(product.nickname).trim();
+    }
+    const desc = product.description || '';
+    const match = desc.match(/\[NICKNAME:([^\]]+)\]/);
+    if (match && match[1] && match[1].trim()) {
+        return match[1].trim();
+    }
+    if (product.product_id && Array.isArray(products)) {
+        const cached = products.find(p => p.product_id === product.product_id);
+        if (cached && cached !== product) {
+            if (cached.nickname && String(cached.nickname).trim()) return String(cached.nickname).trim();
+            const cMatch = (cached.description || '').match(/\[NICKNAME:([^\]]+)\]/);
+            if (cMatch && cMatch[1] && cMatch[1].trim()) return cMatch[1].trim();
+        }
+    }
+    return '';
+}
+
+function stripProductInternalTags(description) {
+    if (!description) return '';
+    return String(description)
+        .replace(/\s*\[HIDE_IN_INVENTORY\]\s*/g, '\n')
+        .replace(/\s*\[NICKNAME:[^\]]*\]\s*/g, '\n')
+        .replace(/\n{3,}/g, '\n\n')
+        .trim();
+}
+
+function getProductDisplayName(product) {
+    if (!product) return '';
+    const nick = extractProductNickname(product);
+    return nick || product.product_name || '';
+}
+
+function getProductFullLabel(product) {
+    if (!product) return '';
+    const orig = (product.product_name || '').trim();
+    const nick = extractProductNickname(product);
+    if (nick && orig && nick !== orig) {
+        return `${nick} (${orig})`;
+    }
+    return nick || orig;
+}
+
+function formatProductNameHtml(product, options = {}) {
+    if (!product) return '';
+    const orig = (product.product_name || '').trim();
+    const nick = extractProductNickname(product);
+    const hasDistinctNick = Boolean(nick && orig && nick !== orig);
+    const suffix = options.suffix || '';
+    const highlightQuery = options.highlightQuery || '';
+
+    const renderText = (txt) => {
+        const safe = escapeHtml(txt);
+        const maybeHighlighted = (highlightQuery && typeof highlight === 'function')
+            ? highlight(safe, highlightQuery)
+            : safe;
+        return options.useBiDi && typeof fixBiDi === 'function'
+            ? fixBiDi(maybeHighlighted)
+            : maybeHighlighted;
+    };
+
+    const primaryText = (hasDistinctNick ? nick : orig) + suffix;
+
+    if (options.inline) {
+        const primaryHtml = options.bold ? `<strong>${renderText(primaryText)}</strong>` : renderText(primaryText);
+        if (!hasDistinctNick) return primaryHtml;
+        return `${primaryHtml} <span class="product-original-name-inline">(${renderText(orig)})</span>`;
+    }
+
+    const primaryHtml = options.bold ? `<strong>${renderText(primaryText)}</strong>` : `<span>${renderText(primaryText)}</span>`;
+    if (!hasDistinctNick) return primaryHtml;
+    return `${primaryHtml}<div class="product-original-name">${renderText(orig)}</div>`;
+}
 let contacts = [];
 let suppliers = [];
 let supplierOrders = [];
@@ -721,6 +803,7 @@ async function loadProducts() {
         
         if (data && data.length > 0) {
             hasShowInInventoryColumn = 'show_in_inventory' in data[0];
+            hasNicknameColumn = 'nickname' in data[0];
         }
 
         products = (data || []).map(p => {
@@ -746,12 +829,15 @@ async function loadProducts() {
             } else if (p.description && p.description.includes('[HIDE_IN_INVENTORY]')) {
                 showInInventory = false;
             }
+
+            const nickname = extractProductNickname(p);
             
             return {
                 ...p,
                 category: category || 'אחר',
                 image_url: imageUrl,
-                show_in_inventory: showInInventory
+                show_in_inventory: showInInventory,
+                nickname
             };
         });
         
@@ -772,9 +858,9 @@ async function loadProducts() {
             const catScoreB = getCategoryScore(b.category);
             if (catScoreA !== catScoreB) return catScoreA - catScoreB;
             
-            // Primary sort by Name (more logical for humans: 7000 < 7300 < 9000)
-            const nameA = a.product_name || '';
-            const nameB = b.product_name || '';
+            // Primary sort by display Name (more logical for humans: 7000 < 7300 < 9000)
+            const nameA = getProductDisplayName(a);
+            const nameB = getProductDisplayName(b);
             
             const nameComp = nameA.localeCompare(nameB, 'he', { numeric: true, sensitivity: 'base' });
             if (nameComp !== 0) return nameComp;
@@ -1232,7 +1318,7 @@ function createItemRow(item, index, hasAnyColor = true) {
         filteredProducts.forEach(p => {
             const option = document.createElement('option');
             option.value = p.product_id;
-            option.textContent = p.product_name;
+            option.textContent = getProductFullLabel(p);
             option.dataset.price = p.price || 0;
             option.dataset.requiresColor = p.requires_color;
             option.dataset.requiresSize = p.requires_size;
@@ -5835,11 +5921,13 @@ function filterProducts(preservePage = false) {
     
     // Filter products
     let filteredProducts = products.filter(product => {
-        // Search filter
+        // Search filter (matches original name, nickname, SKU, or description)
+        const nick = extractProductNickname(product);
         const matchesSearch = !searchQuery || 
             product.product_name?.toLowerCase().includes(searchQuery) ||
+            nick.toLowerCase().includes(searchQuery) ||
             product.sku?.toLowerCase().includes(searchQuery) ||
-            product.description?.toLowerCase().includes(searchQuery);
+            stripProductInternalTags(product.description).toLowerCase().includes(searchQuery);
         
         // Category filter
         const matchesCategory = !categoryFilter || product.category === categoryFilter;
@@ -5851,9 +5939,9 @@ function filterProducts(preservePage = false) {
     filteredProducts.sort((a, b) => {
         switch (sortBy) {
             case 'name-asc':
-                return (a.product_name || '').localeCompare(b.product_name || '', 'he');
+                return getProductDisplayName(a).localeCompare(getProductDisplayName(b), 'he');
             case 'name-desc':
-                return (b.product_name || '').localeCompare(a.product_name || '', 'he');
+                return getProductDisplayName(b).localeCompare(getProductDisplayName(a), 'he');
             case 'price-asc':
                 return (a.price || 0) - (b.price || 0);
             case 'price-desc':
@@ -5861,7 +5949,7 @@ function filterProducts(preservePage = false) {
             case 'category':
                 const catCompare = (a.category || 'ת').localeCompare(b.category || 'ת', 'he');
                 if (catCompare !== 0) return catCompare;
-                return (a.product_name || '').localeCompare(b.product_name || '', 'he');
+                return getProductDisplayName(a).localeCompare(getProductDisplayName(b), 'he');
             default:
                 return 0;
         }
@@ -5908,14 +5996,16 @@ function filterProducts(preservePage = false) {
                     </tr>
                 </thead>
                 <tbody>
-                    ${pagedProducts.map(product => `
+                    ${pagedProducts.map(product => {
+                        const fullLabelAttr = getProductFullLabel(product).replace(/"/g, '&quot;');
+                        return `
                         <tr>
                             <td>
                                 ${product.image_url ? 
-                                    `<img src="${product.image_url}" alt="${product.product_name.replace(/"/g, '&quot;')}" style="width: 40px; height: 40px; object-fit: cover; border-radius: 4px; cursor: pointer;" data-url="${product.image_url}" data-name="${product.product_name.replace(/"/g, '&quot;')}" onclick="openImageModal(this.dataset.url, this.dataset.name)" onerror="this.src='images/placeholder.png'; this.onerror=null;">` : 
+                                    `<img src="${product.image_url}" alt="${fullLabelAttr}" style="width: 40px; height: 40px; object-fit: cover; border-radius: 4px; cursor: pointer;" data-url="${product.image_url}" data-name="${fullLabelAttr}" onclick="openImageModal(this.dataset.url, this.dataset.name)" onerror="this.src='images/placeholder.png'; this.onerror=null;">` : 
                                     `<span style="font-size: 1.5rem;">${APP_ICONS.PACKAGE}</span>`}
                             </td>
-                            <td><strong>${product.product_name}</strong></td>
+                            <td>${formatProductNameHtml(product, { bold: true })}</td>
                             <td><span class="badge badge-pending" style="font-size: 0.75rem;">${product.sku || '-'}</span></td>
                             <td>${product.category || '-'}</td>
                             <td>₪${product.price ? product.price.toFixed(2) : '0.00'}</td>
@@ -5933,7 +6023,8 @@ function filterProducts(preservePage = false) {
                                 </div>
                             </td>
                         </tr>
-                    `).join('')}
+                    `;
+                    }).join('')}
                 </tbody>
             </table>
         `;
@@ -5947,9 +6038,10 @@ function filterProducts(preservePage = false) {
             card.className = 'product-card';
             
             // Check if product has an image URL
+            const fullLabelAttr = getProductFullLabel(product).replace(/"/g, '&quot;');
             const imageSection = product.image_url 
-                ? `<div class="product-card-image" data-url="${product.image_url}" data-name="${product.product_name.replace(/"/g, '&quot;')}" onclick="openImageModal(this.dataset.url, this.dataset.name)" style="cursor: pointer;">
-                       <img src="${product.image_url}" alt="${product.product_name.replace(/"/g, '&quot;')}" onerror="this.parentElement.innerHTML='<span class=\\'product-card-image-placeholder\\'>${APP_ICONS.PACKAGE}</span>'">
+                ? `<div class="product-card-image" data-url="${product.image_url}" data-name="${fullLabelAttr}" onclick="openImageModal(this.dataset.url, this.dataset.name)" style="cursor: pointer;">
+                       <img src="${product.image_url}" alt="${fullLabelAttr}" onerror="this.parentElement.innerHTML='<span class=\\'product-card-image-placeholder\\'>${APP_ICONS.PACKAGE}</span>'">
                    </div>`
                 : `<div class="product-card-image">
                        <span class="product-card-image-placeholder">${APP_ICONS.PACKAGE}</span>
@@ -5959,7 +6051,7 @@ function filterProducts(preservePage = false) {
                 ${imageSection}
                 <div class="product-card-content">
                     <div class="product-card-header">
-                        <div class="product-card-title">${product.product_name}</div>
+                        <div class="product-card-title">${formatProductNameHtml(product)}</div>
                         ${product.sku ? `<span class="badge badge-new" style="font-size: 0.65rem; padding: 2px 5px;">${product.sku}</span>` : ''}
                     </div>
                     <div class="product-card-category">${product.category || 'ללא קטגוריה'}</div>
@@ -6004,10 +6096,12 @@ function openProductModal(product = null) {
         title.textContent = 'ערוך מוצר';
         document.getElementById('edit-product-id').value = product.product_id;
         document.getElementById('product-name').value = product.product_name || '';
+        const nicknameInput = document.getElementById('product-nickname');
+        if (nicknameInput) nicknameInput.value = extractProductNickname(product);
         document.getElementById('product-category').value = product.category || '';
         document.getElementById('product-sku').value = product.sku || '';
         document.getElementById('product-price').value = product.price || '';
-        document.getElementById('product-description').value = product.description || '';
+        document.getElementById('product-description').value = stripProductInternalTags(product.description || '');
         document.getElementById('product-image').value = product.image_url || '';
         document.getElementById('product-requires-color').checked = product.requires_color || false;
         document.getElementById('product-requires-size').checked = product.requires_size || false;
@@ -6124,13 +6218,16 @@ async function saveProduct(event) {
         const productId = document.getElementById('edit-product-id').value;
         const productDescription = document.getElementById('product-description').value || '';
         const showInInventory = document.getElementById('product-show-in-inventory').checked;
+        const productNickname = (document.getElementById('product-nickname')?.value || '').trim();
         
-        let finalDescription = productDescription;
-        if (!hasShowInInventoryColumn) {
-            // strip existing tag
-            finalDescription = finalDescription.replace(/\s*\[HIDE_IN_INVENTORY\]/g, '').trim();
-            if (!showInInventory) {
-                finalDescription = finalDescription + '\n[HIDE_IN_INVENTORY]';
+        let finalDescription = stripProductInternalTags(productDescription);
+        if (!hasShowInInventoryColumn && !showInInventory) {
+            finalDescription = (finalDescription ? finalDescription + '\n' : '') + '[HIDE_IN_INVENTORY]';
+        }
+        if (!hasNicknameColumn && productNickname) {
+            const safeNickTag = productNickname.replace(/[\[\]]/g, '').trim();
+            if (safeNickTag) {
+                finalDescription = (finalDescription ? finalDescription + '\n' : '') + `[NICKNAME:${safeNickTag}]`;
             }
         }
 
@@ -6148,6 +6245,9 @@ async function saveProduct(event) {
 
         if (hasShowInInventoryColumn) {
             productData.show_in_inventory = showInInventory;
+        }
+        if (hasNicknameColumn) {
+            productData.nickname = productNickname || null;
         }
         
         // Collect size-specific prices
@@ -6585,12 +6685,7 @@ async function viewDealDetails(dealId) {
             .from('deal_items')
             .select(`
                 *,
-                products (
-                    product_id,
-                    product_name,
-                    category,
-                    image_url
-                )
+                products (*)
             `)
             .eq('deal_id', dealId);
         
@@ -6745,8 +6840,8 @@ async function viewDealDetails(dealId) {
                                             '<div style="width: 40px; height: 40px; background: var(--bg-tertiary); border-radius: 6px; display: flex; align-items: center; justify-content: center; color: var(--text-tertiary); font-size: 1rem;">📦</div>'
                                         }
                                     </td>
-                                    <td><strong>${fixBiDi(item.products.product_name)}</strong><br>
-                                        <small style="color: var(--text-tertiary);">${fixBiDi(item.products.category || '')}</small>
+                                    <td>${formatProductNameHtml(item.products, { bold: true, useBiDi: true })}
+                                        <small style="color: var(--text-tertiary); display: block; margin-top: 2px;">${fixBiDi(item.products.category || '')}</small>
                                         ${item.notes ? `<div style="margin-top: 4px; padding: 4px 8px; background: #f1f5f9; border-radius: 4px; font-size: 0.8rem; color: #475569; border-right: 2px solid #cbd5e1; white-space: pre-wrap;">${formatActivityText(item.notes)}</div>` : ''}
                                     </td>
                                     <td>${item.quantity}</td>
@@ -10941,10 +11036,7 @@ async function generateQuotePDF(specificDealId = null) {
             .from('deal_items')
             .select(`
                 *,
-                products (
-                    product_name,
-                    category
-                )
+                products (*)
             `)
             .eq('deal_id', dealId);
         
@@ -11065,7 +11157,7 @@ async function generateQuotePDF(specificDealId = null) {
                             <tr style="border-bottom: 1px solid #e2e8f0;">
                                 <td style="padding: 1rem;">${index + 1}</td>
                                 <td style="padding: 1rem;">
-                                    <strong>${fixBiDi(item.products.product_name)}</strong>
+                                    ${formatProductNameHtml(item.products, { bold: true, useBiDi: true })}
                                     ${item.notes ? `<div style="margin-top: 6px; padding: 6px 10px; background: #fffbeb; border-right: 4px solid #facc15; border-radius: 4px; font-size: 0.82rem; color: #4b5563; line-height: 1.5;">${fixBiDi(item.notes)}</div>` : ''}
                                 </td>
                                 <td style="padding: 1rem;">${item.quantity}</td>
@@ -12432,6 +12524,7 @@ async function loadAuditLog() {
                         'phone': 'טלפון',
                         'email': 'אימייל',
                         'product_name': 'שם מוצר',
+                        'nickname': 'כינוי',
                         'category': 'קטגוריה',
                         'sku': 'מק"ט',
                         'description': 'תיאור',
@@ -12950,9 +13043,7 @@ async function loadReports() {
                         deal_id,
                         quantity,
                         total_price,
-                        products (
-                            product_name
-                        )
+                        products (*)
                     `)
                     .in('deal_id', chunk);
                     
@@ -13160,7 +13251,7 @@ function renderProductsChart(dealItems, dealsStatusMap) {
     const productStats = {};
     
     wonItems.forEach(item => {
-        const name = item.products?.product_name || 'מוצר לא ידוע';
+        const name = item.products ? getProductDisplayName(item.products) : 'מוצר לא ידוע';
         productStats[name] = (productStats[name] || 0) + item.quantity;
     });
 
@@ -13521,8 +13612,10 @@ function exportProducts() {
     const categoryFilter = document.getElementById('filter-product-category')?.value || '';
 
     let filtered = products.filter(p => {
+        const nick = extractProductNickname(p);
         const matchesSearch = !searchInput ||
             (p.product_name && p.product_name.toLowerCase().includes(searchInput)) ||
+            nick.toLowerCase().includes(searchInput) ||
             (p.sku && p.sku.toLowerCase().includes(searchInput));
         
         const matchesCategory = !categoryFilter || p.category === categoryFilter;
@@ -13533,6 +13626,7 @@ function exportProducts() {
     const headers = {
         'sku': 'מק"ט',
         'product_name': 'שם מוצר',
+        'nickname': 'כינוי',
         'category': 'קטגוריה',
         'price': 'מחיר'
     };
@@ -14102,10 +14196,13 @@ async function performGlobalSearch() {
 
     // 2. Search Products (Server - DB ILIKE)
     if (includeProducts) {
+       const orExpr = hasNicknameColumn
+            ? `product_name.ilike.%${query}%,nickname.ilike.%${query}%,sku.ilike.%${query}%,description.ilike.%${query}%`
+            : `product_name.ilike.%${query}%,sku.ilike.%${query}%,description.ilike.%${query}%`;
        const prodPromise = supabaseClient
             .from('products')
             .select('*')
-            .or(`product_name.ilike.%${query}%,sku.ilike.%${query}%,description.ilike.%${query}%`)
+            .or(orExpr)
             .limit(20)
             .then(({data}) => {
                 if (data) results.products = data;
@@ -14235,7 +14332,7 @@ function renderGlobalSearchResults(results, query) {
             <tbody>`;
         results.products.forEach(p => {
              html += `<tr>
-                <td><strong>${highlight(p.product_name, query)}</strong></td>
+                <td>${formatProductNameHtml(p, { bold: true, highlightQuery: query })}</td>
                 <td>${highlight(p.sku || '-', query)}</td>
                 <td>₪${p.price}</td>
                 <td>-</td>
@@ -18939,7 +19036,7 @@ async function receiveSupplierOrderToInventory(orderId) {
         const orderLabel = order.order_number ? `#${order.order_number}` : `#${order.order_id.slice(0, 6).toUpperCase()}`;
 
         const previewLines = matched.slice(0, 8).map(r =>
-            `• ${r.product.product_name}${r.variation !== 'כללי' ? ` (${r.variation})` : ''}: +${r.quantity.toLocaleString()}`
+            `• ${getProductFullLabel(r.product)}${r.variation !== 'כללי' ? ` (${r.variation})` : ''}: +${r.quantity.toLocaleString()}`
         ).join('\n');
         const extraNote = matched.length > 8 ? `\n...ועוד ${matched.length - 8} פריטים` : '';
         const unmatchedNote = unmatchedCount > 0 ? `\n\n⚠️ ${unmatchedCount} פריטים ללא התאמה לקטלוג ידולגו.` : '';
@@ -19019,7 +19116,10 @@ async function loadInventory() {
             console.warn('⚠️ Inventory transactions table not found or inaccessible. Have you run the SQL?', transRes.error);
         }
 
-        const activeProducts = productsRes.data || [];
+        const activeProducts = (productsRes.data || []).map(p => ({
+            ...p,
+            nickname: extractProductNickname(p)
+        }));
         const allStock = stockRes.data || [];
         const recentTransactionsCount = (transRes.data || []).length;
 
@@ -19213,8 +19313,10 @@ function filterInventory() {
     const status = document.getElementById('filter-inventory-status')?.value || '';
 
     const filtered = inventoryData.filter(item => {
+        const nick = extractProductNickname(item);
         const matchesSearch = !searchTerm || 
             item.product_name.toLowerCase().includes(searchTerm) || 
+            nick.toLowerCase().includes(searchTerm) ||
             (item.sku && item.sku.toLowerCase().includes(searchTerm)) ||
             item.variation_name.toLowerCase().includes(searchTerm);
         
@@ -19236,7 +19338,7 @@ function filterInventory() {
     filtered.sort((a, b) => {
         let result = 0;
         if (sortBy === 'name') {
-            result = (a.product_name || '').localeCompare(b.product_name || '', 'he');
+            result = getProductDisplayName(a).localeCompare(getProductDisplayName(b), 'he');
         } else if (sortBy === 'qty') {
             result = a.stock_quantity - b.stock_quantity;
         } else if (sortBy === 'date') {
@@ -19290,10 +19392,12 @@ function displayInventoryList(data) {
         const stockStatusClass = item.stock_quantity <= 0 ? 'status-lost' : (item.stock_quantity < 5 ? 'status-pending' : 'status-won');
         const lastUpdate = item.updated_at ? new Date(item.updated_at).toLocaleDateString('he-IL', {day: '2-digit', month: '2-digit', year: '2-digit', hour: '2-digit', minute: '2-digit'}) : '-';
         
+        const variationSuffix = item.variation_name !== 'כללי' ? ' - ' + item.variation_name : '';
+        const adjLabel = getProductFullLabel(item).replace(/\\/g, '\\\\').replace(/'/g, "\\'");
         html += `
             <tr>
                 <td>
-                    <div style="font-weight: 600;">${item.product_name}${item.variation_name !== 'כללי' ? ' - ' + item.variation_name : ''}</div>
+                    <div style="font-weight: 600;">${formatProductNameHtml(item, { suffix: variationSuffix })}</div>
                     <div style="font-size: 0.8rem; color: var(--text-tertiary);">מקט: ${item.sku || '-'}</div>
                 </td>
                 <td><span class="badge badge-secondary">${item.category || 'אחר'}</span></td>
@@ -19312,7 +19416,7 @@ function displayInventoryList(data) {
                 <td style="font-size: 0.85rem; color: var(--text-tertiary);">${lastUpdate}</td>
                 <td>
                     <div style="display: flex; gap: 0.5rem;">
-                        <button class="btn btn-secondary btn-sm" onclick="showInventoryAdjustmentModal('${item.product_id}', '${item.variation_name.replace(/'/g, "\\'")}', ${item.stock_quantity}, '${item.product_name.replace(/'/g, "\\'")}')" title="עדכון מלאי">
+                        <button class="btn btn-secondary btn-sm" onclick="showInventoryAdjustmentModal('${item.product_id}', '${item.variation_name.replace(/'/g, "\\'")}', ${item.stock_quantity}, '${adjLabel}')" title="עדכון מלאי">
                             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path><path d="M18.5 2.5a2.121 2.121 0 1 1 3 3L12 15l-4 1 1-4 9.5-9.5z"></path></svg>
                         </button>
                         <button class="btn btn-secondary btn-sm" onclick="loadInventoryTransactions('${item.product_id}', '${item.variation_name.replace(/'/g, "\\'")}')" title="היסטוריית תנועות">
@@ -19674,12 +19778,13 @@ function exportInventory() {
     if (inventoryData.length === 0) return;
     
     const ws_data = [
-        ['מוצר', 'מקט', 'קטגוריה', 'וריאציה', 'כמות במלאי', 'יחידה', 'עדכון אחרון']
+        ['מוצר', 'כינוי', 'מקט', 'קטגוריה', 'וריאציה', 'כמות במלאי', 'יחידה', 'עדכון אחרון']
     ];
     
     inventoryData.forEach(item => {
         ws_data.push([
             item.product_name,
+            extractProductNickname(item),
             item.sku || '',
             item.category || '',
             item.variation_name,
@@ -19719,6 +19824,7 @@ function printInventoryBalances() {
     if (searchVal) {
         itemsToPrint = itemsToPrint.filter(item => 
             (item.product_name || '').toLowerCase().includes(searchVal) ||
+            extractProductNickname(item).toLowerCase().includes(searchVal) ||
             (item.sku || '').toLowerCase().includes(searchVal) ||
             (item.variation_name || '').toLowerCase().includes(searchVal)
         );
@@ -19756,7 +19862,7 @@ function printInventoryBalances() {
         const catCompare = catA.localeCompare(catB, 'he');
         if (catCompare !== 0) return catCompare;
 
-        const nameCompare = (a.product_name || '').localeCompare(b.product_name || '', 'he');
+        const nameCompare = getProductDisplayName(a).localeCompare(getProductDisplayName(b), 'he');
         if (nameCompare !== 0) return nameCompare;
 
         return (a.variation_name || '').localeCompare(b.variation_name || '', 'he');
@@ -19773,11 +19879,15 @@ function printInventoryBalances() {
             ? `<span style="color: #dc2626; font-weight: 700;">0 ${unitText}</span>` 
             : `${qty.toLocaleString()} ${unitText}`;
         const rowBg = isOut ? 'style="background-color: #fef2f2;"' : '';
+        const nick = extractProductNickname(item);
+        const printNameHtml = (nick && item.product_name && nick !== item.product_name)
+            ? `<div>${escapeHtml(nick)}</div><div style="font-size: 9.5px; font-weight: 400; color: #64748b;">${escapeHtml(item.product_name)}</div>`
+            : `${escapeHtml(item.product_name || '-')}`;
         
         return `
             <tr ${rowBg}>
                 <td style="text-align: center; color: #64748b; font-size: 10px;">${idx + 1}</td>
-                <td style="font-weight: 600;">${item.product_name || '-'}</td>
+                <td style="font-weight: 600;">${printNameHtml}</td>
                 <td style="font-family: monospace; font-size: 11px;">${item.sku || '-'}</td>
                 <td><span class="badge-cat">${item.category || 'אחר'}</span></td>
                 <td>${item.variation_name || 'כללי'}</td>
@@ -20185,7 +20295,10 @@ async function reloadInventorySyncOrders(focusSearch = false) {
         if (productsRes.error) throw productsRes.error;
         if (ordersRes.error) throw ordersRes.error;
 
-        const catalogList = productsRes.data || products || [];
+        const catalogList = (productsRes.data || products || []).map(p => ({
+            ...p,
+            nickname: extractProductNickname(p)
+        }));
         inventorySyncState.catalogProducts = catalogList;
 
         inventorySyncState.orders = (ordersRes.data || []).map(order => {
@@ -20225,9 +20338,10 @@ async function reloadInventorySyncOrders(focusSearch = false) {
                 .split('<<>>')[0]
                 .trim();
 
-            const itemsSearchText = rawItems
-                .map(it => `${it.description || ''} ${it.sku || ''}`)
-                .join(' ');
+            const itemsSearchText = [
+                ...rawItems.map(it => `${it.description || ''} ${it.sku || ''}`),
+                ...resolvedItems.map(r => `${r.product.product_name || ''} ${extractProductNickname(r.product)}`)
+            ].join(' ');
 
             return {
                 order_id: order.order_id,
@@ -20374,7 +20488,7 @@ function renderInventorySyncOrders() {
                 return `
                     <div class="inv-sync-item-chip">
                         <span style="min-width: 0; overflow: hidden; text-overflow: ellipsis;">
-                            <strong>${escapeHtml(entry.product.product_name)}</strong>${varLabel}
+                            ${formatProductNameHtml(entry.product, { bold: true, inline: true })}${varLabel}
                         </span>
                         <span class="inv-sync-item-qty">+${entry.quantity.toLocaleString()} ${escapeHtml(unit)}</span>
                     </div>
@@ -20771,7 +20885,7 @@ async function loadAllInventoryHistory() {
         
         let query = supabaseClient
             .from('inventory_transactions')
-            .select('*, products(product_name, sku, category)')
+            .select('*, products(*)')
             .order('created_at', { ascending: false });
             
         if (typeFilter) {
@@ -20820,6 +20934,7 @@ function displayInventoryHistory() {
 
     const filtered = inventoryHistoryData.filter(t => {
         const productName = t.products?.product_name || '';
+        const productNickname = extractProductNickname(t.products);
         const sku = t.products?.sku || '';
         const variation = t.variation_name || '';
         const notes = t.notes || '';
@@ -20827,6 +20942,7 @@ function displayInventoryHistory() {
         
         return !searchTerm || 
             productName.toLowerCase().includes(searchTerm) ||
+            productNickname.toLowerCase().includes(searchTerm) ||
             sku.toLowerCase().includes(searchTerm) ||
             variation.toLowerCase().includes(searchTerm) ||
             notes.toLowerCase().includes(searchTerm) ||
@@ -20858,7 +20974,7 @@ function displayInventoryHistory() {
 
     filtered.forEach(t => {
         const date = new Date(t.created_at).toLocaleString('he-IL', {day: '2-digit', month: '2-digit', year: '2-digit', hour: '2-digit', minute: '2-digit'});
-        const productName = t.products ? t.products.product_name : '<span style="color: var(--text-tertiary);">מוצר לא נמצא</span>';
+        const productName = t.products ? formatProductNameHtml(t.products) : '<span style="color: var(--text-tertiary);">מוצר לא נמצא</span>';
         const sku = t.products?.sku ? `מקט: ${t.products.sku}` : '-';
         const category = t.products?.category || 'אחר';
         const unit = t.products?.unit || "יח'";
@@ -20957,6 +21073,7 @@ function exportInventoryHistory() {
     
     const filtered = inventoryHistoryData.filter(t => {
         const productName = t.products?.product_name || '';
+        const productNickname = extractProductNickname(t.products);
         const sku = t.products?.sku || '';
         const variation = t.variation_name || '';
         const notes = t.notes || '';
@@ -20964,6 +21081,7 @@ function exportInventoryHistory() {
         
         return !searchTerm || 
             productName.toLowerCase().includes(searchTerm) ||
+            productNickname.toLowerCase().includes(searchTerm) ||
             sku.toLowerCase().includes(searchTerm) ||
             variation.toLowerCase().includes(searchTerm) ||
             notes.toLowerCase().includes(searchTerm) ||
@@ -20988,7 +21106,7 @@ function exportInventoryHistory() {
 
     filtered.forEach(t => {
         const date = new Date(t.created_at).toLocaleString('he-IL');
-        const productName = t.products ? t.products.product_name : 'מוצר לא נמצא';
+        const productName = t.products ? getProductFullLabel(t.products) : 'מוצר לא נמצא';
         const sku = t.products?.sku || '';
         const category = t.products?.category || 'אחר';
         const unit = t.products?.unit || "יח'";
@@ -21049,7 +21167,7 @@ function setupBatchReleaseProductSearch() {
             
             // Highlight matching search query
             const query = searchInput.value.trim().toLowerCase();
-            let nameHTML = item.product_name || '';
+            let nameHTML = getProductFullLabel(item);
             let variationHTML = item.variation_name || '';
             
             if (query) {
@@ -21097,7 +21215,7 @@ function setupBatchReleaseProductSearch() {
 
     function selectProduct(item) {
         hiddenInput.value = `${item.product_id}|${item.variation_name}`;
-        searchInput.value = `${item.product_name} (${item.variation_name || 'כללי'})`;
+        searchInput.value = `${getProductFullLabel(item)} (${item.variation_name || 'כללי'})`;
         resultsContainer.classList.add('hidden');
         activeIndex = -1;
         
@@ -21112,18 +21230,19 @@ function setupBatchReleaseProductSearch() {
         if (query.length === 0) {
             // Show all or first 30 products
             filteredItems = [...inventoryData].sort((a, b) => {
-                const nameA = (a.product_name || '').toLowerCase();
-                const nameB = (b.product_name || '').toLowerCase();
+                const nameA = getProductDisplayName(a).toLowerCase();
+                const nameB = getProductDisplayName(b).toLowerCase();
                 return nameA.localeCompare(nameB, 'he');
             }).slice(0, 30);
         } else {
-            // Filter by name or variation
+            // Filter by name, nickname, or variation
             filteredItems = inventoryData.filter(item => {
                 return (item.product_name || '').toLowerCase().includes(query) || 
+                       extractProductNickname(item).toLowerCase().includes(query) ||
                        (item.variation_name || '').toLowerCase().includes(query);
             }).sort((a, b) => {
-                const nameA = (a.product_name || '').toLowerCase();
-                const nameB = (b.product_name || '').toLowerCase();
+                const nameA = getProductDisplayName(a).toLowerCase();
+                const nameB = getProductDisplayName(b).toLowerCase();
                 return nameA.localeCompare(nameB, 'he');
             });
         }
@@ -21258,6 +21377,7 @@ function addProductToBatchRelease() {
         batchReleaseItems.push({
             product_id: item.product_id,
             product_name: item.product_name,
+            nickname: extractProductNickname(item),
             variation_name: item.variation_name,
             stock_quantity: item.stock_quantity,
             qty: 1
@@ -21300,7 +21420,7 @@ function renderBatchReleaseItems(focusLast = false) {
             : '';
 
         tr.innerHTML = `
-            <td><strong style="color: var(--primary-color);">${item.product_name}</strong></td>
+            <td><div style="color: var(--primary-color);">${formatProductNameHtml(item, { bold: true })}</div></td>
             <td><span class="badge" style="background: var(--bg-tertiary); color: var(--text-secondary);">${item.variation_name}</span></td>
             <td><span style="${stockStyle}">${item.stock_quantity}</span></td>
             <td>
